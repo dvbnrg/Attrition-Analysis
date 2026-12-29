@@ -1,0 +1,110 @@
+---
+title: "HC1: Who leaves most vs. who costs the most to replace?"
+output: html_document
+params:
+  csv: "CaseStudy1-data.csv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5)
+```
+
+Standalone figure from the attrition analysis. Knit with
+`rmarkdown::render("28_hc1-leavers-vs-cost.Rmd", params = list(csv = "path/to/CaseStudy1-data.csv"))`.
+
+# Setup
+
+```{r libs}
+# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "patchwork",
+#                    "forcats", "broom", "scales"))
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(forcats)
+library(broom)
+
+# Null-default operator (base R only has it from 4.4)
+`%||%` <- function(a, b) if (is.null(a)) b else a
+```
+
+```{r data}
+raw <- read_csv(params$csv)
+
+# Drop identifiers and constant columns
+drop_cols <- intersect(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"),
+                       names(raw))
+df <- raw %>%
+  select(-all_of(drop_cols)) %>%
+  mutate(Attrition   = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01 = as.integer(Attrition == "Yes"))
+base_rate <- mean(df$Attrition01)
+```
+
+```{r cost-setup}
+# Replacement-cost setup (edit the `scen` multiples to test assumptions)
+# Keep ID for the priority list (the main df dropped it)
+dc <- raw %>%
+  select(-any_of(c("EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"))) %>%
+  mutate(Attrition     = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01   = as.integer(Attrition == "Yes"),
+         annual_salary = MonthlyIncome * 12)
+
+# ---- ASSUMPTIONS (edit): replacement cost as a multiple of annual salary ----
+scen <- tibble(
+  JobLevel = 1:5,
+  Low  = c(0.50, 0.50, 0.75, 1.00, 1.50),
+  Base = c(0.50, 0.75, 1.25, 2.00, 3.00),
+  High = c(1.00, 1.50, 2.50, 3.00, 4.00)
+) %>%
+  pivot_longer(-JobLevel, names_to = "scenario", values_to = "mult") %>%
+  mutate(scenario = factor(scenario, levels = c("Low", "Base", "High")))
+
+d <- dc %>%
+  inner_join(scen, by = "JobLevel") %>%
+  mutate(replace_cost = annual_salary * mult)   # what it WOULD cost if this person left
+
+base_d <- d %>% filter(scenario == "Base")
+```
+
+# Figure
+
+```{r figure}
+by_level <- base_d %>%
+  group_by(JobLevel) %>%
+  summarise(n = n(),
+            leavers = sum(Attrition01),
+            rate = mean(Attrition01),
+            avg_cost_per_leaver = mean(replace_cost[Attrition01 == 1]),
+            total_cost = sum(replace_cost[Attrition01 == 1]),
+            .groups = "drop") %>%
+  mutate(share_of_leavers = leavers / sum(leavers),
+         share_of_cost    = total_cost / sum(total_cost))
+
+by_level %>%
+  select(JobLevel, share_of_leavers, share_of_cost) %>%
+  pivot_longer(-JobLevel, names_to = "measure", values_to = "share") %>%
+  mutate(measure = factor(measure, levels = c("share_of_leavers", "share_of_cost"),
+                          labels = c("Share of leavers (headcount)", "Share of replacement cost ($)"))) %>%
+  ggplot(aes(factor(JobLevel), share, fill = measure)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = paste0(round(share * 100), "%")),
+            position = position_dodge(width = 0.8), vjust = -0.3, size = 3) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.15))) +
+  scale_fill_manual(values = c("Share of leavers (headcount)" = "#4C78A8",
+                               "Share of replacement cost ($)" = "#E45756"), name = NULL) +
+  labs(x = "Job level (1 = entry, 5 = most senior)", y = "Share of total",
+       title = "Who leaves most vs. who costs the most to replace?",
+       subtitle = "For each job level: blue = its share of all leavers, red = its share of total replacement dollars (Base scenario).") +
+  theme_minimal() +
+  theme(legend.position = "top", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **Headcount and dollars point in opposite directions.** Level 1 is **61% of leavers but only 15% of cost**. Level 5 is **3% of leavers (4 people) but 31% of cost**.
+> - **Levels 3–5 together are 17% of leavers but 68% of the dollars.**
+> - **This holds under all three cost scenarios:** level 1 is 17–24% of cost and levels 3–5 are 58–63% of cost, from Low through High. It is not an artifact of the made-up multiples.
+> - **Caution:** the level 5 bar rests on just 4 leavers, so its exact share is fragile. The overall pattern (senior exits cost far more per person) is not.

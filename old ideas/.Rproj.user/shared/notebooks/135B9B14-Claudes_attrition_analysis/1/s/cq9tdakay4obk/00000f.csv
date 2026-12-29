@@ -1,0 +1,7 @@
+"0","fit <- glm(Attrition01 ~ OverTime * low_pay + OverTime * BusinessTravel +"
+"0","             pay_resid + mgr_new + stuck + hopper + YearsAtCompany + JobLevel,"
+"0","           data = df, family = binomial)"
+"0",""
+"0","tidy(fit, exponentiate = TRUE, conf.int = TRUE) %>%"
+"0","  filter(term != ""(Intercept)"") %>%"
+"0","  arrange(p.value)"

@@ -1,0 +1,5 @@
+"0",""
+"0","# Every failing check (empty = all good)"
+"0","fails <- results[results$result == ""FAIL"", ]"
+"0","rownames(fails) <- NULL"
+"0","fails"

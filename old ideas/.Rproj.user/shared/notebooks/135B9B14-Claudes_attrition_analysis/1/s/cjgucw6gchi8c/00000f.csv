@@ -1,0 +1,5 @@
+"0","# StandardHours was dropped (constant), nothing to plot."
+"0","p_stock  <- plot_rate(df, ""StockOptionLevel"")"
+"0","p_hike   <- plot_num(df, ""PercentSalaryHike"")"
+"0","p_income <- plot_num(df, ""MonthlyIncome"")"
+"0","p_stock | (p_hike / p_income)"

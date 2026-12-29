@@ -1,0 +1,8 @@
+"0","payroll <- sum(dc$annual_salary)"
+"0","d %>%"
+"0","  group_by(scenario) %>%"
+"0","  summarise(leavers = sum(Attrition01),"
+"0","            total_cost = sum(replace_cost[Attrition01 == 1]),"
+"0","            avg_cost_per_leaver = mean(replace_cost[Attrition01 == 1]),"
+"0","            pct_of_payroll = total_cost / payroll,"
+"0","            .groups = ""drop"")"

@@ -1,0 +1,6 @@
+"0","p6a <- plot_rate_tbl(t_mgr, ""mgr_bin"", title = ""E6: Years with current manager"")"
+"0",""
+"0","# Does it matter beyond tenure? Compare new-manager effect within tenure bands"
+"0","t_mgr_ten <- rate_tbl(df, tenure_bin, mgr_new)"
+"0","p6b <- plot_rate_tbl(t_mgr_ten, ""tenure_bin"", ""mgr_new"", ""E6b: New manager within tenure bands"")"
+"0","p6a / p6b"

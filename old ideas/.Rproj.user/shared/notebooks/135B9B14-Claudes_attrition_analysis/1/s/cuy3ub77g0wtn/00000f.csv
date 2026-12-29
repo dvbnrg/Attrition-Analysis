@@ -1,0 +1,4 @@
+"0","p_wlb <- plot_rate(df, ""WorkLifeBalance"", title = ""Attrition by work-life balance rating"","
+"0","                   subtitle = ""Rating 1 (worst) to 4 (best). Dashed line = company average."")"
+"0","p_ot  <- plot_rate(df, ""OverTime"", title = ""Attrition: overtime vs. no overtime"")"
+"0","p_ot | p_wlb"

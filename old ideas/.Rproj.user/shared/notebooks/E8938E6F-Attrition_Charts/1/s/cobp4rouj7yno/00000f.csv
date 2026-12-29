@@ -1,0 +1,7 @@
+"0","p_stock  <- plot_rate(df, ""StockOptionLevel"", title = ""Attrition by stock option level"", subtitle = NULL)"
+"0","p_hike   <- plot_num(df, ""PercentSalaryHike"", title = ""Raise size (%)"", subtitle = NULL)"
+"0","p_income <- plot_num(df, ""MonthlyIncome"", title = ""Monthly income ($)"", subtitle = NULL)"
+"0","(p_stock | (p_hike / p_income)) +"
+"0","  shared(""Do stock options, raise size or income separate leavers from stayers?"","
+"0","         paste0(""Left: % who left at each stock option level (dashed line = company average, "", pct_base, "").\n"","
+"0","                ""Right: 'Yes' = left, 'No' = stayed. Box = middle 50% of people, thick line = median (labeled).""))"

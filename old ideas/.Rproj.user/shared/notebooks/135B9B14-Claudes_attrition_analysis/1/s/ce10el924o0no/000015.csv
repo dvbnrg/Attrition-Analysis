@@ -1,0 +1,4 @@
+"0","df %>%"
+"0","  mutate(promo_bin = cut(YearsSinceLastPromotion, c(-1, 0, 2, 5, Inf),"
+"0","                         labels = c(""0"", ""1-2"", ""3-5"", ""6+""))) %>%"
+"0","  plot_rate(""promo_bin"", ""Years since last promotion (binned) vs Attrition"")"

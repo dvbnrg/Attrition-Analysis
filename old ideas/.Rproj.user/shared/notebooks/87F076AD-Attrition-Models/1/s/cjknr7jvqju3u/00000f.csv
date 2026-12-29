@@ -1,0 +1,7 @@
+"0","set.seed(42)"
+"0","idx   <- createDataPartition(model_df$Attrition, p = 0.7, list = FALSE)"
+"0","train <- model_df[idx, ]"
+"0","test  <- model_df[-idx, ]"
+"0",""
+"0","# NB wants categorical flags as factors; kNN wants them numeric (for scaling)"
+"0","nb_prep <- function(d) mutate(d, across(all_of(binary_flags), ~ factor(.x, levels = 0:1)))"

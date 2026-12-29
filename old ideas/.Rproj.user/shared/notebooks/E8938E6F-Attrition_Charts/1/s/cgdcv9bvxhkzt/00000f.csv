@@ -1,0 +1,5 @@
+"0","p_wlb <- plot_rate(df, ""WorkLifeBalance"", title = ""By work-life balance rating"", subtitle = NULL,"
+"0","                   xlab = ""Work-life balance (1 = worst, 4 = best)"")"
+"0","p_ot  <- plot_rate(df, ""OverTime"", title = ""By overtime"", subtitle = NULL, xlab = ""Works overtime?"")"
+"0","(p_ot | p_wlb) +"
+"0","  shared(""Do overtime and poor work-life balance predict leaving?"", rate_sub)"

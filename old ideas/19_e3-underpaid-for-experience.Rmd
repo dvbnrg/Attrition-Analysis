@@ -1,0 +1,283 @@
+---
+title: "E3: Underpaid for experience"
+output: html_document
+params:
+  csv: "CaseStudy1-data.csv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5)
+```
+
+Standalone figure from the attrition analysis. Knit with
+`rmarkdown::render("19_e3-underpaid-for-experience.Rmd", params = list(csv = "path/to/CaseStudy1-data.csv"))`.
+
+# Setup
+
+```{r libs}
+# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "patchwork",
+#                    "forcats", "broom", "scales"))
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(forcats)
+library(broom)
+
+# Null-default operator (base R only has it from 4.4)
+`%||%` <- function(a, b) if (is.null(a)) b else a
+```
+
+```{r data}
+raw <- read_csv(params$csv)
+
+# Drop identifiers and constant columns
+drop_cols <- intersect(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"),
+                       names(raw))
+df <- raw %>%
+  select(-all_of(drop_cols)) %>%
+  mutate(Attrition   = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01 = as.integer(Attrition == "Yes"))
+base_rate <- mean(df$Attrition01)
+```
+
+```{r eda-helpers}
+# Plot helpers
+cols <- c(No = "#4C78A8", Yes = "#E45756")
+pct_base <- scales::percent(base_rate, accuracy = 0.1)
+
+rate_sub <- paste0("Each bar = % of employees in that group who left. Label = % and group size (n). ",
+                   "Dashed line = company average (", pct_base, ").")
+num_sub  <- paste0("'Yes' = left, 'No' = stayed. Box = middle 50% of people, thick line = median ",
+                   "(labeled), wider violin = more people at that value.")
+
+# Bar label with a white background so the dashed average line never strikes through the text
+lbl <- function(mapping, size = 3, ...) {
+  geom_label(mapping = mapping, size = size, fill = "white", label.size = 0,
+             label.padding = unit(0.12, "lines"), show.legend = FALSE, ...)
+}
+
+# Attrition rate (% Yes) per category, counts labeled.
+# Pass subtitle = NULL when the plot sits in a multi-panel layout that has one shared subtitle.
+plot_rate <- function(data, var, title = NULL, subtitle = rate_sub, flip = FALSE, xlab = NULL) {
+  d <- data %>%
+    group_by(.data[[var]]) %>%
+    summarise(n = n(), rate = mean(Attrition == "Yes"), .groups = "drop")
+  # Binned / ordinal variables keep their natural order; text categories are sorted by rate
+  d$grp <- if (is.factor(d[[var]])) {
+    d[[var]]
+  } else if (is.numeric(d[[var]])) {
+    factor(d[[var]])
+  } else {
+    fct_reorder(d[[var]], d$rate, .desc = !flip)
+  }
+  p <- ggplot(d, aes(grp, rate)) +
+    geom_col(fill = cols["Yes"]) +
+    geom_hline(yintercept = mean(data$Attrition == "Yes"), linetype = "dashed") +
+    (if (flip) {
+      lbl(aes(label = paste0(round(rate * 100), "% (n=", n, ")")), hjust = -0.05, vjust = 0.5)
+    } else {
+      lbl(aes(label = paste0(round(rate * 100), "%\n(n=", n, ")")), vjust = -0.1)
+    }) +
+    scale_y_continuous(labels = scales::percent,
+                       expand = expansion(mult = c(0, if (flip) 0.35 else 0.3))) +
+    labs(title = title %||% paste(var, "vs Attrition"), subtitle = subtitle,
+         x = xlab %||% var, y = "% who left") +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+  if (flip) p <- p + coord_flip()
+  p
+}
+
+# Shared title/subtitle for side-by-side layouts, so panel subtitles never run into each other
+shared <- function(title, subtitle) {
+  plot_annotation(title = title, subtitle = subtitle,
+                  theme = theme(plot.title = element_text(face = "bold", size = 13),
+                                plot.subtitle = element_text(size = 9, color = "grey30")))
+}
+
+# Distribution of a numeric variable split by Attrition (violin + box + median label)
+plot_num <- function(data, var, title = NULL, subtitle = num_sub) {
+  ggplot(data, aes(Attrition, .data[[var]], fill = Attrition)) +
+    geom_violin(alpha = 0.4, color = NA) +
+    geom_boxplot(width = 0.25, outlier.alpha = 0.3) +
+    stat_summary(fun = median, geom = "label", aes(label = round(after_stat(y), 1)),
+                 position = position_nudge(x = 0.33), size = 3, fill = "white",
+                 show.legend = FALSE) +
+    scale_fill_manual(values = cols) +
+    labs(title = title %||% var, subtitle = subtitle, x = NULL, y = var) +
+    theme_minimal() +
+    theme(legend.position = "none", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Many numeric variables, faceted (median labeled)
+plot_num_facets <- function(data, vars, title, subtitle = num_sub) {
+  data %>%
+    select(Attrition, all_of(vars)) %>%
+    pivot_longer(-Attrition, names_to = "variable", values_to = "value") %>%
+    ggplot(aes(Attrition, value, fill = Attrition)) +
+    geom_boxplot(outlier.alpha = 0.3) +
+    stat_summary(fun = median, geom = "label", aes(label = round(after_stat(y), 1)),
+                 position = position_nudge(x = 0.33), size = 2.8, fill = "white",
+                 show.legend = FALSE) +
+    scale_fill_manual(values = cols) +
+    facet_wrap(~variable, scales = "free_y") +
+    labs(title = title, subtitle = subtitle, x = NULL, y = NULL) +
+    theme_minimal() +
+    theme(legend.position = "none", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Many ordinal (1-4) variables: attrition rate by level, faceted
+plot_rate_facets <- function(data, vars, title,
+                             subtitle = paste0("Each bar = % who left at that rating (1 = lowest, 4 = highest). ",
+                                               "Dashed line = company average (", pct_base, ").")) {
+  data %>%
+    select(Attrition, all_of(vars)) %>%
+    pivot_longer(-Attrition, names_to = "variable", values_to = "level") %>%
+    group_by(variable, level) %>%
+    summarise(rate = mean(Attrition == "Yes"), n = n(), .groups = "drop") %>%
+    ggplot(aes(factor(level), rate)) +
+    geom_col(fill = cols["Yes"]) +
+    geom_hline(yintercept = mean(data$Attrition == "Yes"), linetype = "dashed") +
+    lbl(aes(label = paste0(round(rate * 100), "%\n(n=", n, ")")), vjust = -0.1, size = 2.8) +
+    scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.3))) +
+    facet_wrap(~variable) +
+    labs(title = title, subtitle = subtitle, x = "Rating level", y = "% who left") +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Chi-square + Cramer's V
+chi_test <- function(data, var) {
+  tab <- table(data[[var]], data$Attrition)
+  ct <- suppressWarnings(chisq.test(tab))
+  v <- sqrt(unname(ct$statistic) / (sum(tab) * (min(dim(tab)) - 1)))
+  tibble(variable = var, p_value = ct$p.value, cramers_v = round(v, 3))
+}
+```
+
+```{r features}
+# Derived features
+df <- df %>%
+  # Pay vs peers in the same role + level
+  group_by(JobRole, JobLevel) %>%
+  mutate(pay_ratio = MonthlyIncome / median(MonthlyIncome)) %>%
+  ungroup() %>%
+  # Raise size relative to others with the same performance rating
+  group_by(PerformanceRating) %>%
+  mutate(hike_tier = ifelse(PercentSalaryHike <= median(PercentSalaryHike),
+                            "Below-median raise", "Above-median raise")) %>%
+  ungroup()
+
+# Pay vs what experience + role + level would predict (negative residual = underpaid for experience)
+exp_model <- lm(log(MonthlyIncome) ~ JobLevel + JobRole + TotalWorkingYears, data = df)
+df$pay_resid <- resid(exp_model)
+
+df <- df %>%
+  mutate(
+    # Relative compensation
+    IncomePerLevel         = MonthlyIncome / JobLevel,
+    income_per_year_worked = MonthlyIncome / (TotalWorkingYears + 1),
+    low_pay  = ifelse(pay_ratio < 0.85, "Paid <85% of peers", "Paid >=85% of peers"),
+    pay_tier = cut(pay_resid, quantile(pay_resid, 0:4 / 4), include.lowest = TRUE,
+                   labels = c("Most underpaid", "Q2", "Q3", "Most overpaid")),
+
+    # Career progression and loyalty
+    promo_gap            = YearsSinceLastPromotion / (YearsAtCompany + 1),   # numeric ratio
+    promo_flag           = ifelse(YearsSinceLastPromotion >= 3,
+                                  "3+ yrs since promo", "<3 yrs since promo"),
+    TenureRatio          = YearsAtCompany / (TotalWorkingYears + 1),
+    avg_tenure           = TotalWorkingYears / (NumCompaniesWorked + 1),
+    manager_tenure_ratio = YearsWithCurrManager / (YearsAtCompany + 1),
+    tenure_bin = cut(YearsAtCompany, c(-1, 1, 2, 4, 6, 9, Inf),
+                     labels = c("0-1", "2", "3-4", "5-6", "7-9", "10+")),
+    mgr_bin    = cut(YearsWithCurrManager, c(-1, 0, 1, 3, 6, Inf),
+                     labels = c("0", "1", "2-3", "4-6", "7+")),
+    mgr_new    = YearsWithCurrManager <= 1,
+    mgr_lbl    = ifelse(YearsWithCurrManager <= 1, "Manager <=1 yr", "Manager 2+ yrs"),
+    role_bin   = cut(YearsInCurrentRole, c(-1, 1, 3, 6, Inf),
+                     labels = c("0-1", "2-3", "4-6", "7+")),
+    stuck      = YearsSinceLastPromotion >= 3 & YearsInCurrentRole >= 4,
+    hopper     = ifelse(NumCompaniesWorked >= 4, "4+ prior employers", "<4 prior employers"),
+    age_band   = cut(Age, c(0, 29, 39, 49, Inf), labels = c("<30", "30s", "40s", "50+")),
+
+    # Composite engagement and stress
+    TotalSatisfaction = EnvironmentSatisfaction + JobSatisfaction +
+      RelationshipSatisfaction + WorkLifeBalance,
+    burnout_risk_flag = (OverTime == "Yes") &
+      (WorkLifeBalance <= 2 | BusinessTravel == "Travel_Frequently"),
+    high_risk_demographic = (MaritalStatus == "Single") & (JobLevel == 1) & (Age < 30),
+
+    # Strain index: count of stress factors per person (0-5)
+    strain_count = (BusinessTravel == "Travel_Frequently") +
+      (OverTime == "Yes") +
+      (WorkLifeBalance <= 2) +
+      (DistanceFromHome >= 15) +
+      (MaritalStatus == "Single"),
+    # Plot-friendly version: 4 and 5 factors are merged (only 16 people between them)
+    strain_bin = factor(pmin(strain_count, 4), levels = 0:4, labels = c("0", "1", "2", "3", "4+"))
+  )
+```
+
+```{r test-helpers}
+# Rate-table helpers
+rate_tbl <- function(data, ...) {
+  data %>%
+    group_by(...) %>%
+    summarise(n = n(), rate = mean(Attrition01), .groups = "drop")
+}
+
+# Attrition rate by one variable, optionally split by a second.
+plot_rate_tbl <- function(tbl, x, grp = NULL, title = NULL, subtitle = NULL, xlab = NULL, glab = NULL) {
+  subtitle <- subtitle %||% paste0("Each bar = % who left. Label = % and group size (n). ",
+                                   "Dashed line = company average (", pct_base, ").")
+  tbl <- tbl %>% mutate(.x = factor(.data[[x]]))
+  xlv <- levels(tbl$.x)
+  if (is.null(grp)) {
+    tbl$xpos <- as.integer(tbl$.x); bw <- 0.7
+    p <- ggplot(tbl, aes(xpos, rate)) + geom_col(fill = "#E45756", width = bw)
+  } else {
+    tbl$.g <- factor(tbl[[grp]]); k <- nlevels(tbl$.g)
+    slot <- 0.8 / k                      # each bar gets an equal slot, even if a group is missing
+    tbl$xpos <- as.integer(tbl$.x) + (as.integer(tbl$.g) - (k + 1) / 2) * slot
+    bw <- slot * 0.92
+    p <- ggplot(tbl, aes(xpos, rate, fill = .g)) + geom_col(width = bw) +
+      scale_fill_brewer(palette = "Set2", name = glab %||% grp)
+  }
+  # Single bars: two-line label above the bar. Grouped bars are narrow, so the % goes above the
+  # bar and the group size (n) goes inside the bar base, which keeps neighboring labels apart.
+  lab_layers <- if (is.null(grp)) {
+    list(lbl(aes(label = paste0(round(rate * 100), "%\nn=", n)), vjust = -0.1, size = 2.8))
+  } else {
+    list(lbl(aes(y = pmax(rate, 0.04), label = paste0(round(rate * 100), "%")), vjust = -0.1, size = 2.7),
+         geom_text(aes(y = 0, label = paste0("n=", n)), vjust = -0.5, size = 2.3, color = "grey15"))
+  }
+  p <- p +
+    scale_x_continuous(breaks = seq_along(xlv), labels = xlv)
+  p +
+    geom_hline(yintercept = base_rate, linetype = "dashed") +
+    lab_layers +
+    scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.25))) +
+    labs(x = xlab %||% x, y = "% who left", title = title, subtitle = subtitle) +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+```
+
+# Figure
+
+```{r figure}
+t_resid <- rate_tbl(df, pay_tier)
+plot_rate_tbl(t_resid, "pay_tier",
+              title = "Are people paid below what their experience predicts more likely to leave?",
+              subtitle = "Employees ranked in quarters by how their pay compares to what role, level and experience predict. Dashed line = company average.",
+              xlab = "Pay vs. experience-adjusted expectation")
+```
+
+> **Key takeaway**
+>
+> - **Weak, not a clean staircase.** Most underpaid **20%**, Q2 **18%**, Q3 **10%**, most overpaid **16%**.
+> - Bottom half leaves at about **19%** vs. **13%** for the top half. A modest nudge, not a driver.
+> - Combined with the H2 result, this suggests **pay fairness is a minor story here.** Level, overtime and equity explain more.

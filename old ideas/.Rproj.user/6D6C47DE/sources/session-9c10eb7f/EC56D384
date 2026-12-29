@@ -1,0 +1,27 @@
+{
+    "id": "EC56D384",
+    "path": "/cloud/project/06_stock-by-income-tier.Rmd",
+    "project_path": "06_stock-by-income-tier.Rmd",
+    "type": "r_markdown",
+    "hash": "0",
+    "contents": "",
+    "dirty": false,
+    "created": 1792939583415.0,
+    "source_on_save": false,
+    "relative_order": 4,
+    "properties": {
+        "source_window_id": "",
+        "Source": "Source",
+        "last_setup_crc32": "",
+        "cursorPosition": "181,67",
+        "scrollLine": "0"
+    },
+    "folds": "",
+    "lastKnownWriteTime": 1792770650,
+    "encoding": "UTF-8",
+    "collab_server": "",
+    "source_window": "",
+    "last_content_update": 1792770650,
+    "read_only": false,
+    "read_only_alternatives": []
+}

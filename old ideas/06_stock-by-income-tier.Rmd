@@ -1,0 +1,189 @@
+---
+title: "Do stock options protect people at every income level?"
+output: html_document
+params:
+  csv: "CaseStudy1-data.csv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5)
+```
+
+Standalone figure from the attrition analysis. Knit with
+`rmarkdown::render("06_stock-by-income-tier.Rmd", params = list(csv = "path/to/CaseStudy1-data.csv"))`.
+
+# Setup
+
+```{r libs}
+# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "patchwork",
+#                    "forcats", "broom", "scales"))
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(forcats)
+library(broom)
+
+# Null-default operator (base R only has it from 4.4)
+`%||%` <- function(a, b) if (is.null(a)) b else a
+```
+
+```{r data}
+raw <- read_csv(params$csv)
+
+# Drop identifiers and constant columns
+drop_cols <- intersect(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"),
+                       names(raw))
+df <- raw %>%
+  select(-all_of(drop_cols)) %>%
+  mutate(Attrition   = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01 = as.integer(Attrition == "Yes"))
+base_rate <- mean(df$Attrition01)
+```
+
+```{r eda-helpers}
+# Plot helpers
+cols <- c(No = "#4C78A8", Yes = "#E45756")
+pct_base <- scales::percent(base_rate, accuracy = 0.1)
+
+rate_sub <- paste0("Each bar = % of employees in that group who left. Label = % and group size (n). ",
+                   "Dashed line = company average (", pct_base, ").")
+num_sub  <- paste0("'Yes' = left, 'No' = stayed. Box = middle 50% of people, thick line = median ",
+                   "(labeled), wider violin = more people at that value.")
+
+# Bar label with a white background so the dashed average line never strikes through the text
+lbl <- function(mapping, size = 3, ...) {
+  geom_label(mapping = mapping, size = size, fill = "white", label.size = 0,
+             label.padding = unit(0.12, "lines"), show.legend = FALSE, ...)
+}
+
+# Attrition rate (% Yes) per category, counts labeled.
+# Pass subtitle = NULL when the plot sits in a multi-panel layout that has one shared subtitle.
+plot_rate <- function(data, var, title = NULL, subtitle = rate_sub, flip = FALSE, xlab = NULL) {
+  d <- data %>%
+    group_by(.data[[var]]) %>%
+    summarise(n = n(), rate = mean(Attrition == "Yes"), .groups = "drop")
+  # Binned / ordinal variables keep their natural order; text categories are sorted by rate
+  d$grp <- if (is.factor(d[[var]])) {
+    d[[var]]
+  } else if (is.numeric(d[[var]])) {
+    factor(d[[var]])
+  } else {
+    fct_reorder(d[[var]], d$rate, .desc = !flip)
+  }
+  p <- ggplot(d, aes(grp, rate)) +
+    geom_col(fill = cols["Yes"]) +
+    geom_hline(yintercept = mean(data$Attrition == "Yes"), linetype = "dashed") +
+    (if (flip) {
+      lbl(aes(label = paste0(round(rate * 100), "% (n=", n, ")")), hjust = -0.05, vjust = 0.5)
+    } else {
+      lbl(aes(label = paste0(round(rate * 100), "%\n(n=", n, ")")), vjust = -0.1)
+    }) +
+    scale_y_continuous(labels = scales::percent,
+                       expand = expansion(mult = c(0, if (flip) 0.35 else 0.3))) +
+    labs(title = title %||% paste(var, "vs Attrition"), subtitle = subtitle,
+         x = xlab %||% var, y = "% who left") +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+  if (flip) p <- p + coord_flip()
+  p
+}
+
+# Shared title/subtitle for side-by-side layouts, so panel subtitles never run into each other
+shared <- function(title, subtitle) {
+  plot_annotation(title = title, subtitle = subtitle,
+                  theme = theme(plot.title = element_text(face = "bold", size = 13),
+                                plot.subtitle = element_text(size = 9, color = "grey30")))
+}
+
+# Distribution of a numeric variable split by Attrition (violin + box + median label)
+plot_num <- function(data, var, title = NULL, subtitle = num_sub) {
+  ggplot(data, aes(Attrition, .data[[var]], fill = Attrition)) +
+    geom_violin(alpha = 0.4, color = NA) +
+    geom_boxplot(width = 0.25, outlier.alpha = 0.3) +
+    stat_summary(fun = median, geom = "label", aes(label = round(after_stat(y), 1)),
+                 position = position_nudge(x = 0.33), size = 3, fill = "white",
+                 show.legend = FALSE) +
+    scale_fill_manual(values = cols) +
+    labs(title = title %||% var, subtitle = subtitle, x = NULL, y = var) +
+    theme_minimal() +
+    theme(legend.position = "none", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Many numeric variables, faceted (median labeled)
+plot_num_facets <- function(data, vars, title, subtitle = num_sub) {
+  data %>%
+    select(Attrition, all_of(vars)) %>%
+    pivot_longer(-Attrition, names_to = "variable", values_to = "value") %>%
+    ggplot(aes(Attrition, value, fill = Attrition)) +
+    geom_boxplot(outlier.alpha = 0.3) +
+    stat_summary(fun = median, geom = "label", aes(label = round(after_stat(y), 1)),
+                 position = position_nudge(x = 0.33), size = 2.8, fill = "white",
+                 show.legend = FALSE) +
+    scale_fill_manual(values = cols) +
+    facet_wrap(~variable, scales = "free_y") +
+    labs(title = title, subtitle = subtitle, x = NULL, y = NULL) +
+    theme_minimal() +
+    theme(legend.position = "none", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Many ordinal (1-4) variables: attrition rate by level, faceted
+plot_rate_facets <- function(data, vars, title,
+                             subtitle = paste0("Each bar = % who left at that rating (1 = lowest, 4 = highest). ",
+                                               "Dashed line = company average (", pct_base, ").")) {
+  data %>%
+    select(Attrition, all_of(vars)) %>%
+    pivot_longer(-Attrition, names_to = "variable", values_to = "level") %>%
+    group_by(variable, level) %>%
+    summarise(rate = mean(Attrition == "Yes"), n = n(), .groups = "drop") %>%
+    ggplot(aes(factor(level), rate)) +
+    geom_col(fill = cols["Yes"]) +
+    geom_hline(yintercept = mean(data$Attrition == "Yes"), linetype = "dashed") +
+    lbl(aes(label = paste0(round(rate * 100), "%\n(n=", n, ")")), vjust = -0.1, size = 2.8) +
+    scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.3))) +
+    facet_wrap(~variable) +
+    labs(title = title, subtitle = subtitle, x = "Rating level", y = "% who left") +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Chi-square + Cramer's V
+chi_test <- function(data, var) {
+  tab <- table(data[[var]], data$Attrition)
+  ct <- suppressWarnings(chisq.test(tab))
+  v <- sqrt(unname(ct$statistic) / (sum(tab) * (min(dim(tab)) - 1)))
+  tibble(variable = var, p_value = ct$p.value, cramers_v = round(v, 3))
+}
+```
+
+# Figure
+
+```{r figure}
+df %>%
+  mutate(income_tier = factor(ntile(MonthlyIncome, 3), labels = c("Low", "Mid", "High")),
+         StockOptionLevel = factor(StockOptionLevel)) %>%
+  group_by(income_tier, StockOptionLevel) %>%
+  summarise(rate = mean(Attrition == "Yes"), n = n(), .groups = "drop") %>%
+  mutate(xpos = as.integer(StockOptionLevel) + (as.integer(income_tier) - 2) * 0.27) %>%
+  ggplot(aes(xpos, rate, fill = income_tier)) +
+  geom_col(width = 0.25) +
+  geom_hline(yintercept = base_rate, linetype = "dashed") +
+  lbl(aes(y = pmax(rate, 0.04), label = paste0(round(rate * 100), "%")), vjust = -0.1, size = 2.7) +
+  geom_text(aes(y = 0, label = paste0("n=", n)), vjust = -0.5, size = 2.2, color = "grey15") +
+  scale_x_continuous(breaks = 1:4, labels = 0:3) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.2))) +
+  scale_fill_brewer(palette = "Blues", name = "Income tier\n(thirds)") +
+  labs(title = "Do stock options protect people at every income level?",
+       subtitle = "Employees split into income thirds (low/mid/high). Bars = % who left at each stock option level. Dashed line = company average.",
+       x = "Stock option level", y = "% who left") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **Low income and no options is the danger zone: 40% leave** (n=137), about 2.5x the company average.
+> - Options help at every income level: low income 40% to 13% (level 1); mid income 21% to 3%; high income 15% to 7%.
+> - Level 3 bars are elevated everywhere (19–25%) but are tiny groups (15–24 people). Don't over-read them.

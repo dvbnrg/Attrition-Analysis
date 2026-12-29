@@ -1,0 +1,4 @@
+"0","plot_rate_tbl(t_ot_pay, ""OverTime"", ""low_pay"","
+"0","              title = ""Does low pay make overtime worse?"","
+"0","              subtitle = ""Low pay = paid under 85% of the median for the same role and level. Dashed line = company average."","
+"0","              xlab = ""Works overtime?"", glab = ""Pay vs. role peers"")"

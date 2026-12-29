@@ -1,0 +1,8 @@
+"0","sec <- ""Job level"""
+"0","lv <- df$JobLevel"
+"0","by_level <- sapply(1:5, function(l) rate(lv == l))"
+"0","check(sec, ""Level 1 share of leavers %"", 61, 100 * mean(lv[df$left] == 1))"
+"0","check(sec, ""Level 1 attrition rate %"",   26, by_level[1])"
+"0","check(sec, ""Levels 2-5: lowest rate %"",   5, min(by_level[2:5]))"
+"0","check(sec, ""Levels 2-5: highest rate %"", 13, max(by_level[2:5]))"
+"0","show(sec)"

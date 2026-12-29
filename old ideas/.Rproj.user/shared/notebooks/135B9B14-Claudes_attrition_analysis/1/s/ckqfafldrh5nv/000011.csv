@@ -1,0 +1,4 @@
+"0","df %>%"
+"0","  mutate(dist_bin = cut(DistanceFromHome, c(0, 5, 10, 20, Inf),"
+"0","                        labels = c(""1-5"", ""6-10"", ""11-20"", ""21+""))) %>%"
+"0","  plot_rate(""dist_bin"", ""Attrition by commute distance (binned)"")"

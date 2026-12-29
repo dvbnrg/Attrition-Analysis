@@ -1,0 +1,178 @@
+
+## title: "Employee Attrition Prediction: kNN vs. Naive Bayes"
+author: "Dave"
+date: "`r Sys.Date()`"
+output:
+html_document:
+toc: true
+toc_depth: 3
+toc_float: true
+code_folding: show
+theme: cosmo
+
+```
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center"
+)
+
+```
+
+## 1. Environment & Setup
+
+Load all necessary packages and establish reproducibility.
+
+```
+library(tidyverse)
+library(caret)
+library(e1071)
+library(patchwork)
+library(knitr)
+
+set.seed(42)
+
+```
+
+## 2. Helper Functions
+
+We define reusable functions for extracting performance metrics, running probability threshold sweeps, and plotting confusion matrices.
+
+```
+# Extract key performance metrics from a caret confusionMatrix
+get_metrics <- function(cm, model_name) {
+  tibble(
+    Model       = model_name,
+    Accuracy    = unname(cm$overall["Accuracy"]),
+    Sensitivity = unname(cm$byClass["Sensitivity"]),
+    Specificity = unname(cm$byClass["Specificity"])
+  )
+}
+
+# Sweep candidate probability thresholds and compute test-set metrics
+sweep_thresholds <- function(probs, actual, candidates) {
+  map_dfr(candidates, function(th) {
+    p <- factor(ifelse(probs >= th, "Yes", "No"), levels = c("Yes", "No"))
+    cm <- confusionMatrix(p, actual, positive = "Yes")
+    tibble(
+      Threshold   = th,
+      Accuracy    = unname(cm$overall["Accuracy"]),
+      Sensitivity = unname(cm$byClass["Sensitivity"]),
+      Specificity = unname(cm$byClass["Specificity"])
+    )
+  })
+}
+
+# Confusion matrix heatmap visualization
+plot_cm <- function(cm, title) {
+  m <- get_metrics(cm, title)
+  
+  cm$table |>
+    as.data.frame() |>
+    group_by(Reference) |>
+    mutate(pct = Freq / sum(Freq)) |>
+    ungroup() |>
+    ggplot(aes(x = Prediction, y = Reference, fill = pct)) +
+    geom_tile(color = "white", linewidth = 0.5) +
+    geom_text(aes(label = Freq), size = 5, fontface = "bold") +
+    scale_fill_gradient(low = "#e8f0f8", high = "#2b6cb0", limits = c(0, 1), labels = scales::percent) +
+    scale_y_discrete(limits = rev) +
+    labs(
+      title = title,
+      x = "Predicted",
+      y = "Actual",
+      fill = "% of Actual",
+      caption = sprintf(
+        "Accuracy: %.1f%%  |  Sensitivity: %.1f%%  |  Specificity: %.1f%%",
+        100 * m$Accuracy, 100 * m$Sensitivity, 100 * m$Specificity
+      )
+    ) +
+    theme_minimal(base_size = 13) +
+    theme(
+      plot.title = element_text(face = "bold", size = 14),
+      plot.caption = element_text(size = 11, color = "gray25"),
+      panel.grid = element_blank()
+    )
+}
+
+```
+
+## 3. Data Ingestion & Feature Engineering
+
+We ingest the dataset, remove uninformative identifiers/zero-variance metadata, compute relevant interaction features, and calculate the global base rate of attrition.
+
+```
+drop_cols <- c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours")
+
+df_raw <- read_csv("CaseStudy1-data.csv", show_col_types = FALSE) |>
+  select(-any_of(drop_cols)) |>
+  mutate(Attrition = factor(Attrition, levels = c("Yes", "No")))
+
+df <- df_raw |>
+  group_by(JobRole, JobLevel) |>
+  mutate(pay_ratio = MonthlyIncome / median(MonthlyIncome)) |>
+  ungroup() |>
+  mutate(
+    overtime     = as.integer(OverTime == "Yes"),
+    single       = as.integer(MaritalStatus == "Single"),
+    no_stock     = as.integer(StockOptionLevel == 0),
+    travel_freq  = as.integer(BusinessTravel == "Travel_Frequently"),
+    far_commute  = as.integer(DistanceFromHome >= 15),
+    low_wlb      = as.integer(WorkLifeBalance <= 1),
+    hopper       = as.integer(NumCompaniesWorked >= 4),
+    young        = as.integer(Age < 30),
+    level1       = as.integer(JobLevel == 1),
+    promo_gap    = YearsSinceLastPromotion / (YearsAtCompany + 1),
+    strain_count = overtime + travel_freq + far_commute + low_wlb + single
+  )
+
+base_rate <- mean(df$Attrition == "Yes")
+cat(sprintf("Base attrition rate: %.2f%%\n", base_rate * 100))
+
+```
+
+## 4. Stratified Split
+
+We perform a stratified 70/30 train/test split on `Attrition` to ensure identical evaluation sets across both classifiers.
+
+```
+set.seed(42)
+idx <- createDataPartition(df$Attrition, p = 0.7, list = FALSE)
+train_raw <- df[idx, ]
+test_raw  <- df[-idx, ]
+
+```
+
+## 5. Model 1: k-Nearest Neighbors (kNN)
+
+### 5.1 Training & Hyperparameter Tuning
+
+We train a kNN model centered and scaled using 5-fold cross-validation, optimized explicitly for Sensitivity.
+
+```
+finalfeat <- c("overtime", "no_stock", "low_wlb", "young", "level1", "Age")
+
+knn_train_x <- train_raw[finalfeat]
+knn_train_y <- train_raw$Attrition
+knn_test_x  <- test_raw[finalfeat]
+
+set.seed(42)
+knn_fit <- train(
+  x          = knn_train_x,   y          = knn_train_y,
+  method     = "knn",
+  preProcess = c("center", "scale"),
+  metric     = "Sens",
+  tuneGrid   = data.frame(k = seq(3, 21, 2)),
+  trControl  = trainControl(
+    method          = "cv",
+    number          = 5,
+    classProbs      = TRUE,
+    summaryFunction = twoClassSummary
+  )
+)
+
+print(knn_fit)
+knn_train_x
+
+```

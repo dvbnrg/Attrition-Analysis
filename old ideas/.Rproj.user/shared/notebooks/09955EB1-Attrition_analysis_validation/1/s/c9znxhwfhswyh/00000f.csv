@@ -1,0 +1,7 @@
+"0","sec <- ""Break-even"""
+"0","ot_leaver_cost <- sum(cost[ot & L])"
+"0","per_worker <- function(red) red * ot_leaver_cost / sum(ot)"
+"0","check(sec, ""10% fewer overtime exits ($)"", 1800, per_worker(0.10), tol = 50,  digits = 0)"
+"0","check(sec, ""25% fewer overtime exits ($)"", 4500, per_worker(0.25), tol = 50,  digits = 0)"
+"0","check(sec, ""50% fewer overtime exits ($)"", 9000, per_worker(0.50), tol = 500, digits = 0)"
+"0","show(sec)"

@@ -1,0 +1,3 @@
+"0",""
+"0","# Equity offset: does stock participation flatten the overtime effect?"
+"0","rate_tbl(df, OverTime, StockOptionLevel > 0)"

@@ -1,0 +1,7 @@
+"0","cat_vars <- c(""Department"", ""EducationField"", ""Education"", ""WorkLifeBalance"","
+"0","              ""OverTime"", ""StockOptionLevel"", ""JobRole"", ""JobLevel"", ""JobInvolvement"","
+"0","              ""JobSatisfaction"", ""EnvironmentSatisfaction"","
+"0","              ""RelationshipSatisfaction"", ""MaritalStatus"", ""BusinessTravel"","
+"0","              ""Gender"", ""PerformanceRating"", ""TrainingTimesLastYear"")"
+"0","cat_vars <- intersect(cat_vars, names(df))"
+"0","bind_rows(lapply(cat_vars, function(v) chi_test(df, v))) %>% arrange(p_value)"

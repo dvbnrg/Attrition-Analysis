@@ -1,0 +1,334 @@
+---
+title: "Analysis Verification"
+subtitle: "Every number in *Who Leaves, Why, and What It Costs*, recomputed from the raw CSV"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    df_print: kable
+params:
+  csv: "CaseStudy1-data.csv"
+  # Made-up replacement-cost multiples (Base scenario), copied from the analysis Rmd.
+  # Edit to stress-test slides 2, 7 and 9.
+  base_mult: [0.50, 0.75, 1.25, 2.00, 3.00]
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+# How to use
+
+- **Knit:** `rmarkdown::render("verify_slide_numbers.Rmd", params = list(csv = "path/to/CaseStudy1-data.csv"))`
+- **Base R only** for the math (knitr just formats tables).
+- **Tolerance:** slide percentages are rounded, so a check passes within ±0.5 points (31.7% vs "32%" = PASS). Counts and medians must match exactly. "~10%" allows ±1.5.
+- Each section shows its checks; the **Summary** at the end lists everything that failed.
+
+```{r helpers}
+df <- read.csv(params$csv, stringsAsFactors = FALSE)
+df$left <- df$Attrition == "Yes"
+
+rate <- function(mask) 100 * mean(df$left[mask])          # % who left in a group
+base_mult <- setNames(unlist(params$base_mult), 1:5)      # replacement-cost multiple by JobLevel
+cost <- df$MonthlyIncome * 12 * base_mult[as.character(df$JobLevel)]
+
+results <- data.frame(section = character(), check = character(), slide = character(),
+                      computed = character(), result = character())
+
+record <- function(section, what, slide, computed, ok)
+  results[nrow(results) + 1, ] <<- list(section, what, slide, computed,
+                                        if (isTRUE(ok)) "PASS" else "FAIL")
+
+# Numeric check: passes when |computed - slide| <= tol
+check <- function(section, what, slide, computed, tol = 0.5, digits = 1)
+  record(section, what, format(slide), formatC(computed, format = "f", digits = digits),
+         abs(computed - slide) <= tol)
+
+# One-sided check: passes when computed > threshold
+check_gt <- function(section, what, threshold, computed, digits = 2)
+  record(section, what, paste(">", threshold), formatC(computed, format = "f", digits = digits),
+         computed > threshold)
+
+# Null-result check: passes when the test is NOT significant
+check_null <- function(section, what, p)
+  record(section, what, "p > 0.05", formatC(p, format = "f", digits = 3), p > 0.05)
+show <- function(sec) {
+  out <- results[results$section == sec, -1]
+  rownames(out) <- NULL
+  knitr::kable(out, align = "llrrc")
+}
+```
+
+# Slide 1 · Headline
+
+870 employees, 140 left, 16.1%.
+
+```{r s1}
+sec <- "S1 Headline"
+check(sec, "Employees",        870,  nrow(df),             tol = 0, digits = 0)
+check(sec, "Leavers",          140,  sum(df$left),         tol = 0, digits = 0)
+check(sec, "Attrition rate %", 16.1, 100 * mean(df$left),  tol = 0.05)
+show(sec)
+```
+
+# Slides 2, 4, 8 · Overtime
+
+32% vs 10%, 80 of 252 vs 60 of 618, "triples".
+
+```{r overtime}
+sec <- "Overtime"
+ot <- df$OverTime == "Yes"
+check(sec, "% who left WITH overtime",    32,  rate(ot))
+check(sec, "% who left WITHOUT overtime", 10,  rate(!ot))
+check(sec, "Overtime leavers",            80,  sum(df$left & ot),  tol = 0, digits = 0)
+check(sec, "Overtime headcount",          252, sum(ot),            tol = 0, digits = 0)
+check(sec, "No-overtime leavers",         60,  sum(df$left & !ot), tol = 0, digits = 0)
+check(sec, "No-overtime headcount",       618, sum(!ot),           tol = 0, digits = 0)
+check(sec, "'Triples' = rate ratio (x)",  3,   rate(ot) / rate(!ot), digits = 2)
+show(sec)
+
+# Context, not on the slides
+c(odds_ratio = unname(fisher.test(table(ot, df$left))$estimate),
+  overtime_share_of_leavers_pct = 100 * mean(ot[df$left]))
+```
+
+# Slides 2, 3, 8, 9 · Tenure
+
+Bins follow the analysis Rmd: "Year 1" = 0–1 years at company, "Year 2" = 2, "first two years" = 0–2.
+
+```{r tenure}
+sec <- "Tenure"
+y <- df$YearsAtCompany
+check(sec, "Year 1 (0-1 yrs) %",          34, rate(y <= 1))
+check(sec, "Year 2 (2 yrs) %",            25, rate(y == 2))
+check(sec, "Years 3-4 %",                 14, rate(y >= 3 & y <= 4))
+check(sec, "Years 5+ % (slide says ~10)", 10, rate(y >= 5), tol = 1.5)
+early <- y <= 2
+check(sec, "Share of LEAVERS in first two years %", 46, 100 * mean(early[df$left]))
+check(sec, "Share of STAFF in first two years %",   24, 100 * mean(early))
+show(sec)
+
+# 5+ broken out, to confirm '~10%' isn't hiding a second spike
+c(`5-6` = rate(y >= 5 & y <= 6), `7-9` = rate(y >= 7 & y <= 9), `10+` = rate(y >= 10))
+```
+
+# Slides 3, 8 · Job level
+
+Level 1 = 61% of leavers and 26% leave; levels 2–5 leave at 5–13%.
+
+```{r level}
+sec <- "Job level"
+lv <- df$JobLevel
+by_level <- sapply(1:5, function(l) rate(lv == l))
+check(sec, "Level 1 share of leavers %", 61, 100 * mean(lv[df$left] == 1))
+check(sec, "Level 1 attrition rate %",   26, by_level[1])
+check(sec, "Levels 2-5: lowest rate %",   5, min(by_level[2:5]))
+check(sec, "Levels 2-5: highest rate %", 13, max(by_level[2:5]))
+show(sec)
+
+data.frame(level = 1:5, n = as.vector(table(factor(lv, 1:5))), pct_left = round(by_level, 1))
+```
+
+# Slide 3 · Age
+
+Under 30 leave at 28%; median leaver 32, median stayer 36.
+
+```{r age}
+sec <- "Age"
+check(sec, "Under 30 attrition rate %", 28, rate(df$Age < 30))
+check(sec, "Median age of leavers",     32, median(df$Age[df$left]),  tol = 0)
+check(sec, "Median age of stayers",     36, median(df$Age[!df$left]), tol = 0)
+show(sec)
+```
+
+# Slide 3 · Sales Representatives
+
+45% leave, 24 of 53, nearly 3x the company average.
+
+```{r sales-rep}
+sec <- "Sales Rep"
+sr <- df$JobRole == "Sales Representative"
+check(sec, "Sales Rep attrition rate %", 45, rate(sr))
+check(sec, "Sales Rep leavers",          24, sum(df$left & sr), tol = 0, digits = 0)
+check(sec, "Sales Rep headcount",        53, sum(sr),           tol = 0, digits = 0)
+check(sec, "Multiple of company avg ('nearly 3x')", 3, rate(sr) / (100 * mean(df$left)),
+      tol = 0.3, digits = 2)
+show(sec)
+```
+
+# Slides 4, 9 · Overtime inside each role
+
+```{r role-overtime}
+sec <- "Role x overtime"
+r <- function(role, o) rate(df$JobRole == role & ot == o)
+tbl <- data.frame(
+  role = c("Sales Representative", "Laboratory Technician", "Research Scientist",
+           "Manager", "Healthcare Representative"),
+  ot   = c(78, 45, 35, 30, 9),
+  no   = c(29, 12,  8,  2, 11))
+for (i in seq_len(nrow(tbl))) {
+  check(sec, paste(tbl$role[i], "- overtime %"),    tbl$ot[i], r(tbl$role[i], TRUE))
+  check(sec, paste(tbl$role[i], "- no overtime %"), tbl$no[i], r(tbl$role[i], FALSE))
+}
+
+roles <- sort(unique(df$JobRole))
+gap <- sapply(roles, function(x) r(x, TRUE) - r(x, FALSE))
+exceptions <- names(gap)[gap <= 0]
+check(sec, "Number of roles",                         9, length(roles), tol = 0, digits = 0)
+check(sec, "Roles where overtime rate > no-overtime", 7, sum(gap > 0),  tol = 0, digits = 0)
+check(sec, "Exceptions = Healthcare Rep + Research Director (1 = yes)", 1,
+      as.numeric(setequal(exceptions, c("Healthcare Representative", "Research Director"))),
+      tol = 0, digits = 0)
+show(sec)
+
+data.frame(role = roles, overtime_gap_pts = round(gap, 1), row.names = NULL)
+```
+
+# Slides 5, 9 · Stock options by income third
+
+Income thirds replicate `dplyr::ntile(MonthlyIncome, 3)`: rank with ties broken by row order, then split into equal thirds.
+
+```{r stock-income}
+sec <- "Stock x income"
+rk   <- rank(df$MonthlyIncome, ties.method = "first")
+tier <- floor(3 * (rk - 1) / nrow(df)) + 1     # 1 = low, 2 = mid, 3 = high
+so   <- df$StockOptionLevel
+check(sec, "Low income, no options %",     40, rate(tier == 1 & so == 0))
+check(sec, "Low income, option level 1 %", 13, rate(tier == 1 & so == 1))
+check(sec, "Mid income, no options %",     21, rate(tier == 2 & so == 0))
+check(sec, "Mid income, option level 1 %",  3, rate(tier == 2 & so == 1))
+check(sec, "High income, no options %",    15, rate(tier == 3 & so == 0))
+check(sec, "High income, option level 1 %", 7, rate(tier == 3 & so == 1))
+show(sec)
+```
+
+# Slides 5, 8, 10 · Equity, overtime and singles
+
+```{r equity}
+sec <- "Equity & singles"
+opt    <- so > 0
+single <- df$MaritalStatus == "Single"
+check(sec, "Overtime, no options %",              49,  rate(ot & !opt))
+check(sec, "Overtime, no options n",              116, sum(ot & !opt), tol = 0, digits = 0)
+check(sec, "Overtime, has options %",             17,  rate(ot & opt))
+check(sec, "Overtime, has options n",             136, sum(ot & opt),  tol = 0, digits = 0)
+check(sec, "Options cut exits ~3x (overtime)",    3, rate(ot & !opt)  / rate(ot & opt),  digits = 2)
+check(sec, "Options cut exits ~3x (no overtime)", 3, rate(!ot & !opt) / rate(!ot & opt), digits = 2)
+check(sec, "Single employees",                    269, sum(single),       tol = 0, digits = 0)
+check(sec, "Singles WITH any options (expect 0)", 0,   sum(single & opt), tol = 0, digits = 0)
+check(sec, "No options % (slide 8: 26)",          26,  rate(so == 0))
+check(sec, "Option level 2 % (slide 8 low end: 4)",  4, rate(so == 2))
+check(sec, "Option level 1 % (slide 8 high end: 8)", 8, rate(so == 1))
+show(sec)
+
+# Level 3 is not on the slides; it breaks the trend
+c(level3_pct_left = rate(so == 3), level3_n = sum(so == 3))
+```
+
+# Slides 6, 10 · Stacked strain factors
+
+Factors: frequent travel, overtime, work-life balance ≤ 2, commute ≥ 15, single.
+
+```{r strain}
+sec <- "Strain count"
+strain <- (df$BusinessTravel == "Travel_Frequently") + ot + (df$WorkLifeBalance <= 2) +
+          (df$DistanceFromHome >= 15) + single
+bin <- pmin(strain, 4)
+check(sec, "0 factors %",  6,  rate(bin == 0))
+check(sec, "1 factor %",   10, rate(bin == 1))
+check(sec, "2 factors %",  24, rate(bin == 2))
+check(sec, "3 factors %",  34, rate(bin == 3))
+check(sec, "4+ factors % (analysis text says 63)", 62, rate(bin == 4))
+check(sec, "4+ factors n", 16, sum(bin == 4), tol = 0, digits = 0)
+show(sec)
+
+c(table(factor(bin, 0:4)),
+  odds_per_factor = unname(exp(coef(glm(df$left ~ strain, family = binomial))[2])))
+```
+
+# Slide 6 · Flight-risk profile
+
+Single + Job Level 1 + under 30: 53% leave, 53 people, more than 3x the average.
+
+```{r flight-risk}
+sec <- "Flight risk"
+seg  <- single & df$JobLevel == 1 & df$Age < 30
+mult <- rate(seg) / (100 * mean(df$left))
+check(sec, "Single + L1 + under 30: attrition %", 53, rate(seg))
+check(sec, "Single + L1 + under 30: n",           53, sum(seg), tol = 0, digits = 0)
+check_gt(sec, "Multiple of company avg ('more than 3x')", 3, mult)
+show(sec)
+```
+
+# Slides 2, 7, 10 · Replacement cost (Base scenario)
+
+Cost = annual salary × the `base_mult` assumption by level. **These multiples are made up**; change them in the YAML `params` and re-knit to see how much the 68% moves.
+
+```{r cost}
+sec <- "Replacement cost"
+L <- df$left
+share_leavers <- function(m) 100 * sum(L & m) / sum(L)
+share_cost    <- function(m) 100 * sum(cost[L & m]) / sum(cost[L])
+check(sec, "Level 1 share of leavers %",    61, share_leavers(lv == 1))
+check(sec, "Level 2 share of leavers %",    22, share_leavers(lv == 2))
+check(sec, "Levels 3-5 share of leavers %", 17, share_leavers(lv >= 3))
+check(sec, "Level 1 share of cost %",       15, share_cost(lv == 1))
+check(sec, "Level 2 share of cost %",       17, share_cost(lv == 2))
+check(sec, "Levels 3-5 share of cost %",    68, share_cost(lv >= 3))
+check(sec, "Level 5 leavers",                4, sum(L & lv == 5), tol = 0, digits = 0)
+show(sec)
+
+c(total_base_cost_of_leavers_M = sum(cost[L]) / 1e6)
+```
+
+# Slide 9 · Overtime break-even
+
+Spend per overtime worker = reduction × Base cost of overtime leavers ÷ overtime headcount.
+
+```{r breakeven}
+sec <- "Break-even"
+ot_leaver_cost <- sum(cost[ot & L])
+per_worker <- function(red) red * ot_leaver_cost / sum(ot)
+check(sec, "10% fewer overtime exits ($)", 1800, per_worker(0.10), tol = 50,  digits = 0)
+check(sec, "25% fewer overtime exits ($)", 4500, per_worker(0.25), tol = 50,  digits = 0)
+check(sec, "50% fewer overtime exits ($)", 9000, per_worker(0.50), tol = 500, digits = 0)
+show(sec)
+```
+
+# Slide 10 · "Checked, no real signal"
+
+Null results pass when p > 0.05 (same tests as the analysis: Wilcoxon for numbers, chi-square for categories).
+
+```{r no-signal}
+sec <- "No signal"
+wil <- function(v) wilcox.test(df[[v]] ~ df$left)$p.value
+chi <- function(v) suppressWarnings(chisq.test(table(df[[v]], df$left)))$p.value
+check(sec, "Median raise %, leavers", 14, median(df$PercentSalaryHike[L]),  tol = 0, digits = 0)
+check(sec, "Median raise %, stayers", 14, median(df$PercentSalaryHike[!L]), tol = 0, digits = 0)
+check_null(sec, "Raise size (Wilcoxon)",              wil("PercentSalaryHike"))
+for (v in c("HourlyRate", "DailyRate", "MonthlyRate")) check_null(sec, paste(v, "(Wilcoxon)"), wil(v))
+check_null(sec, "TrainingTimesLastYear (chi-square)", chi("TrainingTimesLastYear"))
+check_null(sec, "Education (chi-square)",             chi("Education"))
+check_null(sec, "YearsSinceLastPromotion (Wilcoxon)", wil("YearsSinceLastPromotion"))
+show(sec)
+```
+
+# Not covered
+
+- **Slide 8 model table (KNN 72% / 63%, Naive Bayes 68% / 71%):** not produced by the analysis Rmd, so there's no spec to replicate here.
+
+# Summary
+
+```{r summary}
+cat(sprintf("%d of %d checks passed\n", sum(results$result == "PASS"), nrow(results)))
+
+# Pass count by section
+agg <- aggregate(result ~ section, data = results,
+                 FUN = function(x) sprintf("%d / %d", sum(x == "PASS"), length(x)))
+agg[match(unique(results$section), agg$section), ]
+
+# Every failing check (empty = all good)
+fails <- results[results$result == "FAIL", ]
+rownames(fails) <- NULL
+fails
+```

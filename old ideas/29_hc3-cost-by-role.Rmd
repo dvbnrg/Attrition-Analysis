@@ -1,0 +1,107 @@
+---
+title: "HC3: Which roles account for the most replacement dollars?"
+output: html_document
+params:
+  csv: "CaseStudy1-data.csv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5)
+```
+
+Standalone figure from the attrition analysis. Knit with
+`rmarkdown::render("29_hc3-cost-by-role.Rmd", params = list(csv = "path/to/CaseStudy1-data.csv"))`.
+
+# Setup
+
+```{r libs}
+# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "patchwork",
+#                    "forcats", "broom", "scales"))
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(forcats)
+library(broom)
+
+# Null-default operator (base R only has it from 4.4)
+`%||%` <- function(a, b) if (is.null(a)) b else a
+```
+
+```{r data}
+raw <- read_csv(params$csv)
+
+# Drop identifiers and constant columns
+drop_cols <- intersect(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"),
+                       names(raw))
+df <- raw %>%
+  select(-all_of(drop_cols)) %>%
+  mutate(Attrition   = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01 = as.integer(Attrition == "Yes"))
+base_rate <- mean(df$Attrition01)
+```
+
+```{r cost-setup}
+# Replacement-cost setup (edit the `scen` multiples to test assumptions)
+# Keep ID for the priority list (the main df dropped it)
+dc <- raw %>%
+  select(-any_of(c("EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"))) %>%
+  mutate(Attrition     = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01   = as.integer(Attrition == "Yes"),
+         annual_salary = MonthlyIncome * 12)
+
+# ---- ASSUMPTIONS (edit): replacement cost as a multiple of annual salary ----
+scen <- tibble(
+  JobLevel = 1:5,
+  Low  = c(0.50, 0.50, 0.75, 1.00, 1.50),
+  Base = c(0.50, 0.75, 1.25, 2.00, 3.00),
+  High = c(1.00, 1.50, 2.50, 3.00, 4.00)
+) %>%
+  pivot_longer(-JobLevel, names_to = "scenario", values_to = "mult") %>%
+  mutate(scenario = factor(scenario, levels = c("Low", "Base", "High")))
+
+d <- dc %>%
+  inner_join(scen, by = "JobLevel") %>%
+  mutate(replace_cost = annual_salary * mult)   # what it WOULD cost if this person left
+
+base_d <- d %>% filter(scenario == "Base")
+```
+
+# Figure
+
+```{r figure}
+cost_by <- function(var) {
+  base_d %>%
+    group_by(.data[[var]]) %>%
+    summarise(n = n(), leavers = sum(Attrition01),
+              rate = mean(Attrition01),
+              total_cost = sum(replace_cost[Attrition01 == 1]),
+              .groups = "drop") %>%
+    arrange(desc(total_cost)) %>%
+    mutate(cum_share = cumsum(total_cost) / sum(total_cost))
+}
+role_cost <- cost_by("JobRole")
+
+ggplot(role_cost, aes(fct_reorder(JobRole, total_cost), total_cost)) +
+  geom_col(fill = "#E45756") +
+  geom_text(aes(label = paste0(scales::dollar(total_cost, scale = 1e-6, suffix = "M", accuracy = 0.1),
+                               "  (", leavers, " leavers, ", round(rate * 100), "% rate)")),
+            hjust = -0.05, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = scales::label_dollar(scale = 1e-6, suffix = "M"),
+                     expand = expansion(mult = c(0, 0.45))) +
+  labs(x = NULL, y = "Estimated replacement cost of leavers (Base)",
+       title = "Which roles account for the most replacement dollars?",
+       subtitle = "Bar length = total replacement cost of that role's leavers (Base scenario). Label also shows how many left and the attrition rate.") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **Two roles drive 60% of the dollars:** Sales Executive (**\$3.1M**, 35%) and Manager (**\$2.3M**, 25%).
+> - **High churn is not high cost.** Sales Representatives have the worst attrition (45%) but account for only about **\$0.35M (4%)** because their salaries are low.
+> - Managers cost a lot with very few exits: **4 leavers produce \$2.3M**. The number is fragile, but it shows why even rare senior exits matter.
+> - By department, **Sales is 54% of the cost** and R&D 45%. HR is about 1%.

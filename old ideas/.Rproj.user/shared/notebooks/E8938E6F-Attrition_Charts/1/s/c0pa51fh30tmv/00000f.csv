@@ -1,0 +1,5 @@
+"0","t_resid <- rate_tbl(df, pay_tier)"
+"0","plot_rate_tbl(t_resid, ""pay_tier"","
+"0","              title = ""Are people paid below what their experience predicts more likely to leave?"","
+"0","              subtitle = ""Employees ranked in quarters by how their pay compares to what role, level and experience predict. Dashed line = company average."","
+"0","              xlab = ""Pay vs. experience-adjusted expectation"")"

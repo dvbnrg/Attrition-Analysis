@@ -1,0 +1,5 @@
+"0","t_hike <- rate_tbl(df, PerformanceRating, hike_tier)"
+"0","plot_rate_tbl(t_hike, ""PerformanceRating"", ""hike_tier"","
+"0","              title = ""Do top performers with small raises leave more?"","
+"0","              subtitle = ""Performance rating 3 = meets expectations, 4 = exceeds. Raise tier = above or below the median raise for that rating."","
+"0","              xlab = ""Performance rating"", glab = ""Raise size"")"

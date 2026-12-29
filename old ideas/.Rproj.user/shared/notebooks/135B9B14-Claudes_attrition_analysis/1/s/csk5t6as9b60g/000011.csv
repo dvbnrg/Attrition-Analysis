@@ -1,0 +1,4 @@
+"0","plot_rate_tbl(t_hop, ""age_band"", ""hopper"","
+"0","              title = ""Do serial job-hoppers leave again, even after accounting for age?"","
+"0","              subtitle = ""Hopper = 4+ previous employers. Bars = % who left, compared within each age band."","
+"0","              xlab = ""Age band"", glab = ""Work history"")"

@@ -1,0 +1,7 @@
+"0","cat(sprintf(""%d of %d checks passed\n"", sum(results$result == ""PASS""), nrow(results)))"
+"1","83 of 85 checks passed
+"
+"0","# Pass count by section"
+"0","agg <- aggregate(result ~ section, data = results,"
+"0","                 FUN = function(x) sprintf(""%d / %d"", sum(x == ""PASS""), length(x)))"
+"0","agg[match(unique(results$section), agg$section), ]"

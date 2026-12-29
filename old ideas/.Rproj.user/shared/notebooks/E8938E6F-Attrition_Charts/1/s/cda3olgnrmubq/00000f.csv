@@ -1,0 +1,6 @@
+"0","p_ms  <- plot_rate(df, ""MaritalStatus"", title = ""Marital status"", subtitle = NULL)"
+"0","p_bt  <- plot_rate(df, ""BusinessTravel"", title = ""Business travel"", subtitle = NULL)"
+"0","p_inv <- plot_rate(df, ""JobInvolvement"", title = ""Job involvement (1 = lowest, 4 = highest)"","
+"0","                   subtitle = NULL)"
+"0","(p_ms | p_bt | p_inv) +"
+"0","  shared(""Do marital status, travel and job involvement predict leaving?"", rate_sub)"

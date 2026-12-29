@@ -1,0 +1,4 @@
+"0","p_role  <- plot_rate(df, ""JobRole"", flip = TRUE)"
+"0","p_dept  <- plot_rate(df, ""Department"")"
+"0","p_level <- plot_rate(df, ""JobLevel"")"
+"0","p_role | (p_dept / p_level)"

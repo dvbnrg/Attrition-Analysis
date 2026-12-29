@@ -1,0 +1,284 @@
+---
+title: "Employee Attrition: Naive Bayes"
+subtitle: "Which hypotheses can independent evidence explain?"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 9, fig.height = 5)
+```
+
+```{r libs}
+# install.packages(c("dplyr", "tidyr", "readr", "e1071", "ggplot2", "scales"))
+library(dplyr)
+library(tidyr)
+library(readr)
+library(e1071)     # naiveBayes()
+library(ggplot2)
+set.seed(123)
+```
+
+# Overview
+
+**Question:** if each trait gives its own, separate piece of evidence about who leaves, can we just add the evidence up?
+
+**Data:** `CaseStudy1-data.csv`, 870 employees, 140 leavers (16.1%). **Goal:** sensitivity *and* specificity both at least 60% under stratified cross-validation.
+
+**How Naive Bayes works (plain version):** start from the company base rate (16.1%). For each trait, ask "how much more common is this trait among leavers than among stayers?" and multiply those ratios together. It is "naive" because it assumes the traits don't overlap.
+
+**When that works:** traits that are really separate signals (overtime, commute, travel).
+**When it breaks:** traits that are copies of each other (income, job level and years worked), or effects that only appear when traits combine.
+
+**Reading the results**
+
+- **Sensitivity** = share of real leavers we caught. **Specificity** = share of stayers we correctly cleared.
+- Flag a person when their predicted chance is at least the base rate (16.1%). A 50% cutoff would almost never flag anyone.
+- **Brier score** = how far the predicted chances are from reality (lower is better). A model that always says "16.1%" scores about 0.135.
+- This is association, not cause.
+
+# Which Hypotheses Fit Naive Bayes
+
+| ID | Hypothesis | Features | What we expect |
+|---|---|---|---|
+| **N1** | Independent risk factors add up | overtime, frequent travel, long commute, poor work-life balance, 4+ prior employers | Good fit |
+| **N2** | Satisfaction scores each carry signal | job, environment, relationship satisfaction, involvement, work-life balance | Weak signal |
+| **N3** | A status profile (who they are) separates leavers | marital status, job level, under 30, overtime | Best fit |
+| **N4** | Tenure and seniority compound | years at company, in role, with manager, total years, since promotion | Should fail: columns are copies of each other |
+| **N5** | Pay-rate fields are noise | daily, hourly, monthly rate | Should score at coin-flip level |
+
+**Left out on purpose:** `StockOptionLevel`. Every single employee has stock option level 0, so it repeats marital status. Naive Bayes would count that signal twice.
+
+**Poor fits (use logistic regression instead):** interactions ("overtime *without* stock options") and the compounding strain count. Naive Bayes can only add evidence; it can't see combinations.
+
+# Data Prep
+
+```{r load}
+csv <- "CaseStudy1-data.csv"   # keep this file next to the Rmd
+raw <- read_csv(csv, show_col_types = FALSE)
+
+d <- raw %>%
+  select(-any_of(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"))) %>%
+  mutate(
+    y                        = factor(ifelse(Attrition == "Yes", "Yes", "No"), levels = c("No", "Yes")),
+    # Categorical features (Naive Bayes handles these cleanly)
+    OverTime                 = factor(OverTime),
+    MaritalStatus            = factor(MaritalStatus),
+    BusinessTravel           = factor(BusinessTravel),
+    JobLevel                 = factor(JobLevel),
+    far                      = factor(ifelse(DistanceFromHome >= 15, "15+ miles", "<15 miles")),
+    young                    = factor(ifelse(Age < 30, "Under 30", "30+")),
+    NumCompaniesWorked       = factor(pmin(NumCompaniesWorked, 4)),   # 4 = four or more
+    WorkLifeBalance          = factor(WorkLifeBalance),
+    JobSatisfaction          = factor(JobSatisfaction),
+    EnvironmentSatisfaction  = factor(EnvironmentSatisfaction),
+    RelationshipSatisfaction = factor(RelationshipSatisfaction),
+    JobInvolvement           = factor(JobInvolvement)
+  )
+
+base_rate <- mean(d$y == "Yes")
+round(base_rate, 3)
+```
+
+# Check the "Independent" Assumption First
+
+Before trusting Naive Bayes, check whether each feature set is actually independent.
+
+```{r corr-check}
+# Tenure set: how much do these columns overlap? (1 = identical)
+tenure_cols <- c("YearsAtCompany", "YearsInCurrentRole", "YearsWithCurrManager",
+                 "TotalWorkingYears", "YearsSinceLastPromotion")
+round(cor(raw[, tenure_cols]), 2)
+```
+
+```{r corr-check2}
+# Risk-factor set (N1): overlap between yes/no flags
+flags <- data.frame(
+  overtime = raw$OverTime == "Yes",
+  travel   = raw$BusinessTravel == "Travel_Frequently",
+  far      = raw$DistanceFromHome >= 15,
+  low_wlb  = raw$WorkLifeBalance <= 1
+)
+round(cor(flags), 2)
+
+# Why stock options are left out: singles never have stock options
+table(MaritalStatus = raw$MaritalStatus, StockOptionLevel = raw$StockOptionLevel)
+```
+
+> **Key takeaway**
+>
+> - **Tenure columns overlap heavily** (0.5 to 0.8). Naive Bayes will count the same fact several times, so expect overconfident, wrong flags (N4).
+> - **The N1 risk flags barely overlap** (about 0.07 at most), the setup Naive Bayes likes.
+> - **All 269 singles have stock option level 0.** Using both would double-count one signal, so stock options are excluded.
+
+# Feature Sets (one per hypothesis)
+
+```{r sets}
+feature_sets <- list(
+  N1_independent_risk  = c("OverTime", "BusinessTravel", "far", "WorkLifeBalance", "NumCompaniesWorked"),
+  N2_satisfaction      = c("JobSatisfaction", "EnvironmentSatisfaction", "RelationshipSatisfaction",
+                           "JobInvolvement", "WorkLifeBalance"),
+  N3_status            = c("MaritalStatus", "JobLevel", "young", "OverTime"),
+  N4_correlated_tenure = c("YearsAtCompany", "YearsInCurrentRole", "YearsWithCurrManager",
+                           "TotalWorkingYears", "YearsSinceLastPromotion"),
+  N5_noise_only        = c("DailyRate", "HourlyRate", "MonthlyRate")
+)
+```
+
+# Cross-Validation
+
+- **Stratified folds** keep the 16% leaver share in every fold.
+- **Laplace smoothing** (laplace = 1) stops a rare category from producing a probability of exactly zero.
+- Repeated 5 times so the result is not a lucky split.
+
+```{r cv}
+cv_nb <- function(features, reps = 5) {
+  out <- sapply(1:reps, function(r) {
+    fold <- integer(nrow(d))
+    for (cls in levels(d$y)) {
+      idx <- which(d$y == cls)
+      fold[idx] <- sample(rep_len(1:5, length(idx)))
+    }
+    p <- numeric(nrow(d))
+    for (k in 1:5) {
+      m <- naiveBayes(d[fold != k, features], d$y[fold != k], laplace = 1)
+      p[fold == k] <- predict(m, d[fold == k, features], type = "raw")[, "Yes"]
+    }
+    flag <- p >= base_rate
+    c(sens  = mean(flag[d$y == "Yes"]),
+      spec  = mean(!flag[d$y == "No"]),
+      brier = mean((p - (d$y == "Yes"))^2))
+  })
+  rowMeans(out)
+}
+
+results <- bind_rows(lapply(names(feature_sets), function(nm) {
+  m <- cv_nb(feature_sets[[nm]])
+  data.frame(hypothesis = nm, sens = m["sens"], spec = m["spec"], brier = m["brier"], row.names = NULL)
+})) %>%
+  mutate(balanced = (sens + spec) / 2,
+         meets_goal = sens >= 0.60 & spec >= 0.60)
+
+results %>% arrange(desc(balanced)) %>% mutate(across(c(sens, spec, brier, balanced), ~ round(.x, 3)))
+```
+
+# Results
+
+```{r plot-hyp}
+plot_df <- results %>%
+  pivot_longer(c(sens, spec), names_to = "metric", values_to = "value") %>%
+  mutate(metric = ifelse(metric == "sens", "Sensitivity (leavers caught)",
+                         "Specificity (stayers cleared)"),
+         label = paste0(round(value * 100), "%"))
+
+ggplot(plot_df, aes(reorder(hypothesis, balanced), value, fill = metric)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_label(aes(label = label, group = metric), position = position_dodge(width = 0.8),
+             vjust = -0.2, size = 3, fill = "white", label.size = 0,
+             label.padding = unit(0.12, "lines"), show.legend = FALSE) +
+  geom_hline(yintercept = 0.6, linetype = "dashed") +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1.05),
+                     expand = expansion(mult = c(0, 0))) +
+  scale_fill_manual(values = c("#4C78A8", "#E45756"), name = NULL) +
+  labs(title = "Which hypotheses does Naive Bayes support?",
+       subtitle = "Blue = leavers caught, red = stayers cleared. Dashed line = 60% target on both.",
+       x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(legend.position = "top", plot.subtitle = element_text(size = 8.5, color = "grey30"),
+        axis.text.x = element_text(size = 8))
+```
+
+> **Key takeaway**
+>
+> - **N3 (status profile) is the best fit:** about **71% sensitivity and 73% specificity**.
+> - **N1 (independent risk factors) clears the bar:** about 62% / 72%.
+> - **N2 (satisfaction scores) misses:** sensitivity about **53%**. Each score is only a weak signal on its own.
+> - **N4 (tenure) fails on the other side:** it catches 70% of leavers but clears only **49% of stayers**. That is the double-counting problem: it flags almost everyone.
+> - **N5 (pay rates) is a coin flip** (about 51% / 52%), confirming they are noise.
+> - Only bars above the dashed line on **both** colors meet the goal.
+
+# How Well Calibrated Are the Probabilities?
+
+A model can rank people well and still give the wrong percentages. The Brier score checks the percentages.
+
+```{r plot-brier}
+brier_base <- base_rate * (1 - base_rate)   # always predicting the base rate
+
+ggplot(results, aes(reorder(hypothesis, -brier), brier)) +
+  geom_col(fill = "#4C78A8", width = 0.7) +
+  geom_hline(yintercept = brier_base, linetype = "dashed") +
+  geom_label(aes(label = sprintf("%.3f", brier)), vjust = -0.2, size = 3, fill = "white",
+             label.size = 0, label.padding = unit(0.12, "lines")) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Do the predicted chances beat 'everyone is 16.1%'?",
+       subtitle = "Brier score (lower is better). Dashed line = always saying 16.1% for everyone (no skill). Bars below it add real information.",
+       x = NULL, y = "Brier score") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"),
+        axis.text.x = element_text(size = 8))
+```
+
+> **Key takeaway**
+>
+> - **N3 is clearly the best** (about 0.110 vs. 0.135 for no skill): its probabilities carry the most real information.
+> - **N1 and N2 are modestly better than guessing** (about 0.124 and 0.126).
+> - **N4 and N5 sit on the no-skill line** (about 0.136). Their percentages are no better than guessing 16.1% for everyone.
+> - Use the N3 probabilities as a **ranking** (who is riskier than whom). Don't read them as exact chances.
+
+# What Is Naive Bayes Actually Learning? (N3 Evidence)
+
+The model's "evidence" per trait is a simple ratio: how much more common is this trait among leavers than among stayers? Multiply the ratios for a person's traits and you get their risk multiplier.
+
+```{r evidence-table}
+m_final <- naiveBayes(d[, feature_sets$N3_status], d$y, laplace = 1)
+
+evidence <- bind_rows(lapply(names(m_final$tables), function(f) {
+  t <- m_final$tables[[f]]
+  data.frame(feature = f, level = colnames(t), ratio = unname(t["Yes", ] / t["No", ]))
+})) %>%
+  mutate(trait = case_when(
+    feature == "OverTime"      ~ paste("Overtime:", level),
+    feature == "MaritalStatus" ~ paste("Marital:", level),
+    feature == "JobLevel"      ~ paste("Job level", level),
+    feature == "young"         ~ paste("Age:", level)),
+    log2_ratio = log2(ratio)) %>%
+  arrange(desc(ratio))
+
+evidence %>% select(trait, ratio) %>% mutate(ratio = round(ratio, 2))
+```
+
+```{r plot-evidence, fig.height=5.5}
+ggplot(evidence, aes(reorder(trait, log2_ratio), log2_ratio, fill = ratio > 1)) +
+  geom_col(width = 0.7) +
+  geom_hline(yintercept = 0) +
+  geom_label(aes(label = sprintf("%.1fx", ratio), hjust = ifelse(ratio > 1, -0.15, 1.15)),
+             size = 3, fill = "white", label.size = 0, label.padding = unit(0.12, "lines")) +
+  coord_flip() +
+  scale_fill_manual(values = c("TRUE" = "#E45756", "FALSE" = "#4C78A8"), guide = "none") +
+  scale_y_continuous(limits = c(-2.4, 2), labels = function(x) paste0(round(2^x, 2), "x")) +
+  labs(title = "Which traits push risk up or down?",
+       subtitle = "Label = how much more (or less) common the trait is among leavers than stayers. Red = more common among leavers; blue = less.",
+       x = NULL, y = "Leavers vs. stayers (1x = no difference)") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **Overtime is the strongest single push up:** about **2.4x** as common among leavers.
+> - **Under 30 (2.0x), single (1.8x) and job level 1 (1.8x)** are the other big risk signals.
+> - **Protective traits:** divorced (0.4x), job level 4 (0.3x), no overtime (0.6x), job level 2 (0.6x).
+> - **Caution:** single and job level 1 and under 30 overlap in real life, so multiplying all three overstates the risk for the same person. That is the "naive" part.
+
+# Bottom Line
+
+- **Use Naive Bayes as a fast, explainable benchmark.** Each trait's contribution is a plain ratio you can read off.
+- **Best set: N3 (status profile),** about 71% / 73%, with the best-behaved probabilities.
+- **Independent factors (N1) work; correlated ones (N4) don't.** Check overlap before adding features.
+- **It can't see combinations.** For "overtime without stock options" or the strain count, use logistic regression or KNN's archetype set.
+- **Caveat:** no tuning was done, but feature sets were chosen after looking at the data, so treat the numbers as directional.

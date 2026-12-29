@@ -1,0 +1,4 @@
+"0","results %>%"
+"0","  filter(hypothesis %in% c(""K1K2_combined"", ""K4_with_noise"")) %>%"
+"0","  group_by(hypothesis) %>% slice_max(balanced, n = 1, with_ties = FALSE) %>%"
+"0","  ungroup() %>% mutate(across(c(sens, spec, balanced), ~ round(.x, 3)))"

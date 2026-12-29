@@ -1,0 +1,2 @@
+"0",""
+"0","data.frame(level = 1:5, n = as.vector(table(factor(lv, 1:5))), pct_left = round(by_level, 1))"

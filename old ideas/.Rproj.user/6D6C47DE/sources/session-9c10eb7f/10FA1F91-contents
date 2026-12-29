@@ -1,0 +1,175 @@
+---
+title: "Roles, departments and job levels"
+output: html_document
+params:
+  csv: "CaseStudy1-data.csv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5)
+```
+
+Standalone figure from the attrition analysis. Knit with
+`rmarkdown::render("11_role-dept-level.Rmd", params = list(csv = "path/to/CaseStudy1-data.csv"))`.
+
+# Setup
+
+```{r libs}
+# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "patchwork",
+#                    "forcats", "broom", "scales"))
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(forcats)
+library(broom)
+
+# Null-default operator (base R only has it from 4.4)
+`%||%` <- function(a, b) if (is.null(a)) b else a
+```
+
+```{r data}
+raw <- read_csv(params$csv)
+
+# Drop identifiers and constant columns
+drop_cols <- intersect(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"),
+                       names(raw))
+df <- raw %>%
+  select(-all_of(drop_cols)) %>%
+  mutate(Attrition   = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01 = as.integer(Attrition == "Yes"))
+base_rate <- mean(df$Attrition01)
+```
+
+```{r eda-helpers}
+# Plot helpers
+cols <- c(No = "#4C78A8", Yes = "#E45756")
+pct_base <- scales::percent(base_rate, accuracy = 0.1)
+
+rate_sub <- paste0("Each bar = % of employees in that group who left. Label = % and group size (n). ",
+                   "Dashed line = company average (", pct_base, ").")
+num_sub  <- paste0("'Yes' = left, 'No' = stayed. Box = middle 50% of people, thick line = median ",
+                   "(labeled), wider violin = more people at that value.")
+
+# Bar label with a white background so the dashed average line never strikes through the text
+lbl <- function(mapping, size = 3, ...) {
+  geom_label(mapping = mapping, size = size, fill = "white", label.size = 0,
+             label.padding = unit(0.12, "lines"), show.legend = FALSE, ...)
+}
+
+# Attrition rate (% Yes) per category, counts labeled.
+# Pass subtitle = NULL when the plot sits in a multi-panel layout that has one shared subtitle.
+plot_rate <- function(data, var, title = NULL, subtitle = rate_sub, flip = FALSE, xlab = NULL) {
+  d <- data %>%
+    group_by(.data[[var]]) %>%
+    summarise(n = n(), rate = mean(Attrition == "Yes"), .groups = "drop")
+  # Binned / ordinal variables keep their natural order; text categories are sorted by rate
+  d$grp <- if (is.factor(d[[var]])) {
+    d[[var]]
+  } else if (is.numeric(d[[var]])) {
+    factor(d[[var]])
+  } else {
+    fct_reorder(d[[var]], d$rate, .desc = !flip)
+  }
+  p <- ggplot(d, aes(grp, rate)) +
+    geom_col(fill = cols["Yes"]) +
+    geom_hline(yintercept = mean(data$Attrition == "Yes"), linetype = "dashed") +
+    (if (flip) {
+      lbl(aes(label = paste0(round(rate * 100), "% (n=", n, ")")), hjust = -0.05, vjust = 0.5)
+    } else {
+      lbl(aes(label = paste0(round(rate * 100), "%\n(n=", n, ")")), vjust = -0.1)
+    }) +
+    scale_y_continuous(labels = scales::percent,
+                       expand = expansion(mult = c(0, if (flip) 0.35 else 0.3))) +
+    labs(title = title %||% paste(var, "vs Attrition"), subtitle = subtitle,
+         x = xlab %||% var, y = "% who left") +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+  if (flip) p <- p + coord_flip()
+  p
+}
+
+# Shared title/subtitle for side-by-side layouts, so panel subtitles never run into each other
+shared <- function(title, subtitle) {
+  plot_annotation(title = title, subtitle = subtitle,
+                  theme = theme(plot.title = element_text(face = "bold", size = 13),
+                                plot.subtitle = element_text(size = 9, color = "grey30")))
+}
+
+# Distribution of a numeric variable split by Attrition (violin + box + median label)
+plot_num <- function(data, var, title = NULL, subtitle = num_sub) {
+  ggplot(data, aes(Attrition, .data[[var]], fill = Attrition)) +
+    geom_violin(alpha = 0.4, color = NA) +
+    geom_boxplot(width = 0.25, outlier.alpha = 0.3) +
+    stat_summary(fun = median, geom = "label", aes(label = round(after_stat(y), 1)),
+                 position = position_nudge(x = 0.33), size = 3, fill = "white",
+                 show.legend = FALSE) +
+    scale_fill_manual(values = cols) +
+    labs(title = title %||% var, subtitle = subtitle, x = NULL, y = var) +
+    theme_minimal() +
+    theme(legend.position = "none", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Many numeric variables, faceted (median labeled)
+plot_num_facets <- function(data, vars, title, subtitle = num_sub) {
+  data %>%
+    select(Attrition, all_of(vars)) %>%
+    pivot_longer(-Attrition, names_to = "variable", values_to = "value") %>%
+    ggplot(aes(Attrition, value, fill = Attrition)) +
+    geom_boxplot(outlier.alpha = 0.3) +
+    stat_summary(fun = median, geom = "label", aes(label = round(after_stat(y), 1)),
+                 position = position_nudge(x = 0.33), size = 2.8, fill = "white",
+                 show.legend = FALSE) +
+    scale_fill_manual(values = cols) +
+    facet_wrap(~variable, scales = "free_y") +
+    labs(title = title, subtitle = subtitle, x = NULL, y = NULL) +
+    theme_minimal() +
+    theme(legend.position = "none", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Many ordinal (1-4) variables: attrition rate by level, faceted
+plot_rate_facets <- function(data, vars, title,
+                             subtitle = paste0("Each bar = % who left at that rating (1 = lowest, 4 = highest). ",
+                                               "Dashed line = company average (", pct_base, ").")) {
+  data %>%
+    select(Attrition, all_of(vars)) %>%
+    pivot_longer(-Attrition, names_to = "variable", values_to = "level") %>%
+    group_by(variable, level) %>%
+    summarise(rate = mean(Attrition == "Yes"), n = n(), .groups = "drop") %>%
+    ggplot(aes(factor(level), rate)) +
+    geom_col(fill = cols["Yes"]) +
+    geom_hline(yintercept = mean(data$Attrition == "Yes"), linetype = "dashed") +
+    lbl(aes(label = paste0(round(rate * 100), "%\n(n=", n, ")")), vjust = -0.1, size = 2.8) +
+    scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.3))) +
+    facet_wrap(~variable) +
+    labs(title = title, subtitle = subtitle, x = "Rating level", y = "% who left") +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Chi-square + Cramer's V
+chi_test <- function(data, var) {
+  tab <- table(data[[var]], data$Attrition)
+  ct <- suppressWarnings(chisq.test(tab))
+  v <- sqrt(unname(ct$statistic) / (sum(tab) * (min(dim(tab)) - 1)))
+  tibble(variable = var, p_value = ct$p.value, cramers_v = round(v, 3))
+}
+```
+
+# Figure
+
+```{r figure, fig.height=7, fig.width=11}
+p_role  <- plot_rate(df, "JobRole", title = "By job role", flip = TRUE, subtitle = NULL)
+p_dept  <- plot_rate(df, "Department", title = "By department", subtitle = NULL)
+p_level <- plot_rate(df, "JobLevel", title = "By job level (1 = entry, 5 = most senior)", subtitle = NULL)
+(p_role | (p_dept / p_level)) +
+  shared("Which roles, departments and levels lose the most people?", rate_sub)
+```
+
+> **Key takeaway**
+>
+> - **Sales Representatives are the outlier: 45%** (24 of 53 left), nearly 3x the company average. HR (22%), Lab Technicians (20%) and Research Scientists (19%) come next.
+> - Directors barely leave: Manufacturing Director **2.3%**, Research Director **2.0%**.
+> - **Level 1 holds the headcount loss:** 26% attrition, 38% of staff, but **61% of leavers**. Levels 2–5 range from 5% to 13% with no clean ladder (level 5 is 11%, n=37).

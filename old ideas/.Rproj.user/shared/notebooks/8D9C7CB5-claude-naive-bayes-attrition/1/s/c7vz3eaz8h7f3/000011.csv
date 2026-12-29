@@ -1,0 +1,7 @@
+"0","# install.packages(c(""dplyr"", ""tidyr"", ""readr"", ""e1071"", ""ggplot2"", ""scales""))"
+"0","library(dplyr)"
+"0","library(tidyr)"
+"0","library(readr)"
+"0","library(e1071)     # naiveBayes()"
+"0","library(ggplot2)"
+"0","set.seed(123)"

@@ -1,0 +1,8 @@
+"0",""
+"0","ggplot(role_cost, aes(fct_reorder(JobRole, total_cost), total_cost)) +"
+"0","  geom_col(fill = ""#E45756"") +"
+"0","  coord_flip() +"
+"0","  scale_y_continuous(labels = scales::dollar) +"
+"0","  labs(x = NULL, y = ""Estimated replacement cost (Base)"","
+"0","       title = ""HC3: Replacement cost by JobRole"") +"
+"0","  theme_minimal()"

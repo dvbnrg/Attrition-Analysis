@@ -1,0 +1,110 @@
+---
+title: "HC5: Break-even spend per overtime employee"
+output: html_document
+params:
+  csv: "CaseStudy1-data.csv"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5)
+```
+
+Standalone figure from the attrition analysis. Knit with
+`rmarkdown::render("30_hc5-breakeven.Rmd", params = list(csv = "path/to/CaseStudy1-data.csv"))`.
+
+# Setup
+
+```{r libs}
+# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "patchwork",
+#                    "forcats", "broom", "scales"))
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(forcats)
+library(broom)
+
+# Null-default operator (base R only has it from 4.4)
+`%||%` <- function(a, b) if (is.null(a)) b else a
+```
+
+```{r data}
+raw <- read_csv(params$csv)
+
+# Drop identifiers and constant columns
+drop_cols <- intersect(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"),
+                       names(raw))
+df <- raw %>%
+  select(-all_of(drop_cols)) %>%
+  mutate(Attrition   = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01 = as.integer(Attrition == "Yes"))
+base_rate <- mean(df$Attrition01)
+```
+
+```{r cost-setup}
+# Replacement-cost setup (edit the `scen` multiples to test assumptions)
+# Keep ID for the priority list (the main df dropped it)
+dc <- raw %>%
+  select(-any_of(c("EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"))) %>%
+  mutate(Attrition     = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01   = as.integer(Attrition == "Yes"),
+         annual_salary = MonthlyIncome * 12)
+
+# ---- ASSUMPTIONS (edit): replacement cost as a multiple of annual salary ----
+scen <- tibble(
+  JobLevel = 1:5,
+  Low  = c(0.50, 0.50, 0.75, 1.00, 1.50),
+  Base = c(0.50, 0.75, 1.25, 2.00, 3.00),
+  High = c(1.00, 1.50, 2.50, 3.00, 4.00)
+) %>%
+  pivot_longer(-JobLevel, names_to = "scenario", values_to = "mult") %>%
+  mutate(scenario = factor(scenario, levels = c("Low", "Base", "High")))
+
+d <- dc %>%
+  inner_join(scen, by = "JobLevel") %>%
+  mutate(replace_cost = annual_salary * mult)   # what it WOULD cost if this person left
+
+base_d <- d %>% filter(scenario == "Base")
+```
+
+# Figure
+
+```{r figure}
+ot <- d %>% filter(OverTime == "Yes")
+be <- expand_grid(scen_name = levels(d$scenario), reduction = c(0.10, 0.25, 0.50)) %>%
+  rowwise() %>%
+  mutate(
+    sub = list(ot %>% filter(as.character(scenario) == scen_name)),
+    ot_employees = nrow(sub),
+    ot_leavers   = sum(sub$Attrition01),
+    ot_leaver_cost = sum(sub$replace_cost[sub$Attrition01 == 1]),
+    avoided_cost = reduction * ot_leaver_cost,
+    breakeven_spend_per_ot_employee = avoided_cost / ot_employees
+  ) %>%
+  ungroup() %>%
+  select(-sub)
+
+be %>%
+  mutate(scenario = factor(scen_name, levels = c("Low", "Base", "High")),
+         reduction_lbl = paste0(reduction * 100, "% fewer overtime exits")) %>%
+  ggplot(aes(reduction_lbl, breakeven_spend_per_ot_employee, fill = scenario)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = scales::dollar(breakeven_spend_per_ot_employee, accuracy = 1)),
+            position = position_dodge(width = 0.8), vjust = -0.3, size = 3) +
+  scale_y_continuous(labels = scales::dollar, expand = expansion(mult = c(0, 0.15))) +
+  scale_fill_brewer(palette = "Blues", name = "Cost scenario") +
+  labs(x = NULL, y = "Break-even spend per overtime employee",
+       title = "How much can we spend per overtime employee and still break even?",
+       subtitle = "Each bar = the most you can spend on every overtime worker before the program costs more than the exits it prevents.") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - There are **252 overtime employees and 80 overtime leavers (57% of all leavers)**, with about **\$4.5M** in Base replacement cost.
+> - **Base case:** cutting overtime exits by **25%** supports roughly **\$4,500 per overtime employee**; 10% supports about \$1,800; 50% about \$9,000.
+> - **Range across scenarios:** about \$1.2K to \$3.2K per employee for a 10% cut, up to about \$5.8K to \$15.8K for a 50% cut.
+> - **Reading the chart:** if a fix (reduced hours, hiring backfill, overtime pay) costs less than the bar for the cut you think is realistic, it pays for itself.

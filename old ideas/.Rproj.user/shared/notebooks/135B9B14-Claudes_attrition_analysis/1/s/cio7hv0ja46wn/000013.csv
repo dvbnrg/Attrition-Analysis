@@ -1,0 +1,3 @@
+"0",""
+"0","# Each extra strain factor multiplies the odds by..."
+"0","tidy(glm(Attrition01 ~ strain_count, data = df, family = binomial), exponentiate = TRUE)"

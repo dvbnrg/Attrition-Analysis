@@ -1,0 +1,4 @@
+"0","p_edu  <- plot_rate(df, ""Education"", title = ""Attrition by education level"","
+"0","                    subtitle = ""Education level 1 (lowest) to 5 (highest). Dashed line = company average."")"
+"0","p_edf  <- plot_rate(df, ""EducationField"", title = ""Attrition by field of study"", flip = TRUE)"
+"0","p_edu / p_edf"

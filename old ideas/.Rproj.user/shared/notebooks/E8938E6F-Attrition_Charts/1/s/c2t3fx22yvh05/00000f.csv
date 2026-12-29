@@ -1,0 +1,5 @@
+"0","t_tenure <- rate_tbl(df, tenure_bin)"
+"0","plot_rate_tbl(t_tenure, ""tenure_bin"","
+"0","              title = ""When do people leave: early, or after they stall?"","
+"0","              subtitle = ""Bars = % who left, grouped by years at the company. Dashed line = company average."","
+"0","              xlab = ""Years at company"")"

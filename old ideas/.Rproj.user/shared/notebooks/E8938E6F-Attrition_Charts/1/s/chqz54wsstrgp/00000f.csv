@@ -1,0 +1,5 @@
+"0","t_stuck <- rate_tbl(df, role_bin, promo_flag)"
+"0","plot_rate_tbl(t_stuck, ""role_bin"", ""promo_flag"","
+"0","              title = ""Does being stuck (long time in role, no promotion) push people out?"","
+"0","              subtitle = ""Bars = % who left, by years in current role, split by whether they were promoted in the last 3 years."","
+"0","              xlab = ""Years in current role"", glab = ""Time since last promotion"")"

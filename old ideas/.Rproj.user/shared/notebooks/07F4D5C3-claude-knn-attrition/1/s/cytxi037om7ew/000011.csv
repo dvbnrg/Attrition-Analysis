@@ -1,0 +1,3 @@
+"0","best <- results %>% group_by(hypothesis) %>% slice_max(balanced, n = 1, with_ties = FALSE) %>%"
+"0","  ungroup() %>% arrange(desc(balanced))"
+"0","best %>% mutate(across(c(sens, spec, balanced), ~ round(.x, 3)))"

@@ -1,0 +1,274 @@
+---
+title: "Employee Attrition: K-Nearest Neighbors"
+subtitle: "Do leavers look like each other?"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 9, fig.height = 5)
+```
+
+```{r libs}
+library(dplyr)
+library(tidyr)
+library(readr)
+library(class)     # knn()
+library(ggplot2)
+set.seed(123)
+```
+
+# Overview
+
+**Question:** if we describe an employee by a handful of traits, do the people most similar to them tend to leave?
+
+**Data:** `CaseStudy1-data.csv`, 870 employees, 140 leavers (16.1%). **Goal:** sensitivity *and* specificity both at least 60% under stratified cross-validation.
+
+**How KNN works (plain version):** for each employee, find the *k* most similar people in the training data and look at what share of them left. If that share is at least the company base rate (16.1%), flag the person as a flight risk.
+
+**Why the base rate as the cutoff:** with 16% leavers, the usual 50% cutoff would almost never flag anyone, so sensitivity would collapse.
+
+**Reading the results**
+
+- **Sensitivity** = share of real leavers we caught.
+- **Specificity** = share of stayers we correctly cleared.
+- This is association, not cause. KNN has no coefficients, so it can't tell you *why* people leave.
+
+# Which Hypotheses Fit KNN
+
+KNN predicts by similarity, so it fits **profile** hypotheses ("people like this leave"), not one-factor-at-a-time effects like raise size.
+
+| ID | Hypothesis | Features | What we expect |
+|---|---|---|---|
+| **K1** | Leavers cluster into recognizable archetypes | single, level 1, under 30, overtime, no stock options | Strong |
+| **K2** | Risk stacks up: people matching on many strain factors leave more | overtime, frequent travel, long commute, poor work-life balance, single | Moderate |
+| **K3** | New-hire situations leave together | years at company, with manager, in role, total years, age | Weak (tenure is a continuous scale, not a profile) |
+| **K1+K2** | Archetype and strain together | K1 + K2 flags + job-hopper | Best overall |
+| **K4** | Pure-noise fields should hurt KNN by diluting distance | K1+K2 plus Daily/Hourly/Monthly Rate | Should drop |
+
+**Poor fits (use logistic regression instead):** additive single-factor effects and anything that needs an odds ratio.
+
+# Data Prep
+
+```{r load}
+csv <- "CaseStudy1-data.csv"   # keep this file next to the Rmd
+
+raw <- read_csv(csv, show_col_types = FALSE)
+df <- raw %>%
+  select(-any_of(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"))) %>%
+  mutate(y = as.integer(Attrition == "Yes"))
+base_rate <- mean(df$y)
+```
+
+**Features.** Same definitions as the main analysis. Binary flags make "similar" easy to explain: two people are neighbors when they share the same flags.
+
+```{r features}
+df <- df %>%
+  group_by(JobRole, JobLevel) %>%
+  mutate(pay_ratio = MonthlyIncome / median(MonthlyIncome)) %>%
+  ungroup() %>%
+  mutate(
+    overtime      = as.integer(OverTime == "Yes"),
+    single        = as.integer(MaritalStatus == "Single"),
+    no_stock      = as.integer(StockOptionLevel == 0),
+    travel_freq   = as.integer(BusinessTravel == "Travel_Frequently"),
+    far_commute   = as.integer(DistanceFromHome >= 15),
+    low_wlb       = as.integer(WorkLifeBalance <= 1),
+    hopper        = as.integer(NumCompaniesWorked >= 4),
+    young         = as.integer(Age < 30),
+    level1        = as.integer(JobLevel == 1),
+    promo_gap     = YearsSinceLastPromotion / (YearsAtCompany + 1),
+    strain_count  = overtime + travel_freq + far_commute + low_wlb + single
+  )
+```
+
+# Feature Sets (one per hypothesis)
+
+```{r sets}
+feature_sets <- list(
+  K1_archetype = c("single", "level1", "young", "overtime", "no_stock"),
+  K2_strain    = c("overtime", "travel_freq", "far_commute", "low_wlb", "single"),
+  K3_tenure    = c("YearsAtCompany", "YearsWithCurrManager", "YearsInCurrentRole",
+                   "TotalWorkingYears", "Age"),
+  K1K2_combined = c("single", "level1", "young", "overtime", "no_stock",
+                    "travel_freq", "far_commute", "low_wlb", "hopper"),
+  # K4: the combined set plus three fields that should be pure noise
+  K4_with_noise = c("single", "level1", "young", "overtime", "no_stock",
+                    "travel_freq", "far_commute", "low_wlb", "hopper",
+                    "DailyRate", "HourlyRate", "MonthlyRate")
+)
+```
+
+# Cross-Validation Machinery
+
+- **Stratified folds** keep the 16% leaver share in every fold.
+- **Scaling is learned on the training fold only** (no leakage). KNN is distance-based, so an unscaled column like `MonthlyRate` would swamp the flags.
+- **Probability** = share of the k neighbors who left.
+- Everything is repeated 5 times so the result is not a lucky split.
+
+```{r cv}
+stratified_folds <- function(y, k = 5) {
+  fold <- integer(length(y))
+  for (cls in unique(y)) {
+    idx <- which(y == cls)
+    fold[idx] <- sample(rep_len(1:k, length(idx)))
+  }
+  fold
+}
+
+# Scale using training-fold mean/sd only
+scale_with <- function(train, test) {
+  mu <- colMeans(train); sdv <- apply(train, 2, sd); sdv[sdv == 0] <- 1
+  list(train = scale(train, mu, sdv), test = scale(test, mu, sdv))
+}
+
+# Out-of-fold probability = share of k neighbors who left
+cv_knn_prob <- function(X, y, k, folds, nfold = 5) {
+  prob <- numeric(length(y))
+  for (f in 1:nfold) {
+    tr <- folds != f; te <- !tr
+    s <- scale_with(X[tr, , drop = FALSE], X[te, , drop = FALSE])
+    fit <- knn(s$train, s$test, cl = factor(y[tr], levels = c(0, 1)), k = k, prob = TRUE)
+    p_win <- attr(fit, "prob")                       # share for the winning class
+    prob[te] <- ifelse(fit == "1", p_win, 1 - p_win)  # convert to P(leave)
+  }
+  prob
+}
+
+sens_spec <- function(y, pred) {
+  c(sens = sum(pred == 1 & y == 1) / sum(y == 1),
+    spec = sum(pred == 0 & y == 0) / sum(y == 0))
+}
+
+# Repeat CV a few times so results are not a lucky split
+run_cv <- function(features, k, reps = 5) {
+  X <- as.matrix(df[, features])
+  res <- t(sapply(1:reps, function(r) {
+    folds <- stratified_folds(df$y)
+    p <- cv_knn_prob(X, df$y, k, folds)
+    sens_spec(df$y, as.integer(p >= base_rate))
+  }))
+  colMeans(res)
+}
+```
+
+# Tune k for Each Hypothesis
+
+```{r tune}
+k_grid <- c(5, 9, 15, 25, 35, 51)
+results <- list()
+for (nm in names(feature_sets)) {
+  for (k in k_grid) {
+    m <- run_cv(feature_sets[[nm]], k)
+    results[[length(results) + 1]] <- data.frame(
+      hypothesis = nm, k = k, sens = m["sens"], spec = m["spec"], row.names = NULL)
+  }
+}
+results <- bind_rows(results) %>%
+  mutate(both_ok = sens >= 0.60 & spec >= 0.60,
+         balanced = (sens + spec) / 2)
+
+cat("\n=== All results (threshold = base rate", round(base_rate, 3), ") ===\n")
+print(results %>% mutate(across(c(sens, spec, balanced), ~ round(.x, 3))), row.names = FALSE)
+
+best <- results %>% group_by(hypothesis) %>% slice_max(balanced, n = 1, with_ties = FALSE) %>%
+  ungroup() %>% arrange(desc(balanced))
+cat("\n=== Best k per hypothesis ===\n")
+print(best %>% mutate(across(c(sens, spec, balanced), ~ round(.x, 3))))
+```
+
+# Results
+
+```{r best}
+best <- results %>% group_by(hypothesis) %>% slice_max(balanced, n = 1, with_ties = FALSE) %>%
+  ungroup() %>% arrange(desc(balanced))
+best %>% mutate(across(c(sens, spec, balanced), ~ round(.x, 3)))
+```
+
+```{r plot-hyp, fig.height=5}
+plot_df <- best %>%
+  pivot_longer(c(sens, spec), names_to = "metric", values_to = "value") %>%
+  mutate(metric = ifelse(metric == "sens", "Sensitivity (leavers caught)",
+                         "Specificity (stayers cleared)"),
+         label = paste0(round(value * 100), "%"))
+
+ggplot(plot_df, aes(reorder(hypothesis, balanced), value, fill = metric)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_label(aes(label = label, group = metric), position = position_dodge(width = 0.8),
+             vjust = -0.2, size = 3, fill = "white", label.size = 0,
+             label.padding = unit(0.12, "lines"), show.legend = FALSE) +
+  geom_hline(yintercept = 0.6, linetype = "dashed") +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1.05),
+                     expand = expansion(mult = c(0, 0))) +
+  scale_fill_manual(values = c("#4C78A8", "#E45756"), name = NULL) +
+  labs(title = "Which hypotheses does KNN support?",
+       subtitle = "Best k for each feature set. Blue = leavers caught, red = stayers cleared. Dashed line = 60% target on both.",
+       x = NULL, y = NULL) +
+  theme_minimal() +
+  theme(legend.position = "top", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **K1 (archetype) is the strongest:** about **70% sensitivity and 75% specificity**. Leavers do cluster into recognizable profiles.
+> - **K2 (strain) clears the bar, barely** on sensitivity (about 61%).
+> - **K3 (tenure alone) fails:** sensitivity stays near **48%**. Tenure is a smooth scale, so there is no clear "new-hire neighborhood."
+> - **K1+K2 trades catch rate for fewer false alarms:** about 61% / 82%.
+> - Check the 60% line: only bars that sit above it on **both** colors meet the goal.
+
+# Does the Choice of k Matter?
+
+Small k is jumpy (few neighbors); large k smooths everything toward the company average, so sensitivity drops.
+
+```{r plot-k, fig.height=4.5}
+top <- best$hypothesis[1]
+results %>% filter(hypothesis == top) %>%
+  pivot_longer(c(sens, spec), names_to = "metric", values_to = "value") %>%
+  mutate(metric = ifelse(metric == "sens", "Sensitivity", "Specificity")) %>%
+  ggplot(aes(k, value, color = metric)) +
+  geom_hline(yintercept = 0.6, linetype = "dashed") +
+  geom_line(linewidth = 1) + geom_point(size = 2) +
+  scale_x_continuous(breaks = k_grid) +
+  scale_y_continuous(labels = scales::percent, limits = c(0.4, 1)) +
+  scale_color_manual(values = c("Sensitivity" = "#4C78A8", "Specificity" = "#E45756"), name = NULL) +
+  labs(title = paste("Effect of k on", top),
+       subtitle = "Dashed line = 60% target. Look for the range of k where both lines stay above it.",
+       x = "k (number of neighbors)", y = NULL) +
+  theme_minimal() +
+  theme(legend.position = "top", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - Both lines stay above 60% for **k = 5 to 35**, so the result is **not a fluke of one k**.
+> - At **k = 51**, sensitivity slips below 60%: too many neighbors wash out the signal.
+> - Practical pick: a middle value (**k around 15 to 25**) is steadier than k = 5.
+
+# Noise Check (K4)
+
+If the pay-rate fields are really random, adding them should hurt.
+
+```{r noise}
+results %>%
+  filter(hypothesis %in% c("K1K2_combined", "K4_with_noise")) %>%
+  group_by(hypothesis) %>% slice_max(balanced, n = 1, with_ties = FALSE) %>%
+  ungroup() %>% mutate(across(c(sens, spec, balanced), ~ round(.x, 3)))
+```
+
+> **Key takeaway**
+>
+> - **No visible damage:** balanced accuracy is about **71.3% with the noise fields vs. 71.5% without**.
+> - Three noise columns among twelve features are too few to dilute the distance noticeably. The hypothesis is **not confirmed here**, which is not the same as the fields being useful. They stay out of the model.
+
+# Bottom Line
+
+- **Use KNN as a cross-check, not the explanation.** It confirms that leavers share a recognizable profile (single, entry level, young, overtime, no stock options).
+- **Best set:** K1 archetype, about 70% / 75%, stable across k = 5 to 35.
+- **Tenure alone doesn't work** for KNN; keep it in logistic regression.
+- **Caveat:** k was picked on the same CV folds used to report results, so numbers are slightly optimistic. Nested CV would remove that bias.
+- **Next step:** if you want a production score, tune k inside the training folds and compare against the logistic model on the same folds.

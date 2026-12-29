@@ -1,0 +1,3 @@
+"0","ggsave(""cm_knn.png"",        plots$kNN,           width = 6,  height = 5, dpi = 300)"
+"0","ggsave(""cm_nb.png"",         plots$`Naive Bayes`, width = 6,  height = 5, dpi = 300)"
+"0","ggsave(""cm_comparison.png"", p_both,              width = 12, height = 5, dpi = 300)"

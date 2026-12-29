@@ -1,0 +1,8 @@
+"0","sec <- ""Sales Rep"""
+"0","sr <- df$JobRole == ""Sales Representative"""
+"0","check(sec, ""Sales Rep attrition rate %"", 45, rate(sr))"
+"0","check(sec, ""Sales Rep leavers"",          24, sum(df$left & sr), tol = 0, digits = 0)"
+"0","check(sec, ""Sales Rep headcount"",        53, sum(sr),           tol = 0, digits = 0)"
+"0","check(sec, ""Multiple of company avg ('nearly 3x')"", 3, rate(sr) / (100 * mean(df$left)),"
+"0","      tol = 0.3, digits = 2)"
+"0","show(sec)"

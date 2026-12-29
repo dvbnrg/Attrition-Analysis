@@ -1,0 +1,5 @@
+"0","p_role  <- plot_rate(df, ""JobRole"", title = ""By job role"", flip = TRUE, subtitle = NULL)"
+"0","p_dept  <- plot_rate(df, ""Department"", title = ""By department"", subtitle = NULL)"
+"0","p_level <- plot_rate(df, ""JobLevel"", title = ""By job level (1 = entry, 5 = most senior)"", subtitle = NULL)"
+"0","(p_role | (p_dept / p_level)) +"
+"0","  shared(""Which roles, departments and levels lose the most people?"", rate_sub)"

@@ -1,0 +1,5 @@
+"0","sec <- ""S1 Headline"""
+"0","check(sec, ""Employees"",        870,  nrow(df),             tol = 0, digits = 0)"
+"0","check(sec, ""Leavers"",          140,  sum(df$left),         tol = 0, digits = 0)"
+"0","check(sec, ""Attrition rate %"", 16.1, 100 * mean(df$left),  tol = 0.05)"
+"0","show(sec)"

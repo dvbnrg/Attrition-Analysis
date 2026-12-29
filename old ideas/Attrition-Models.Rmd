@@ -1,0 +1,238 @@
+---
+title: "Frito Lay Attrition — kNN vs. Naive Bayes"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = FALSE,
+  fig.width = 6, fig.height = 5, dpi = 300
+)
+```
+
+```{r libraries}
+library(tidyverse)
+library(caret)     # createDataPartition, train, confusionMatrix
+library(e1071)     # naiveBayes
+library(patchwork) # side-by-side plots
+```
+
+## 1. Load & Engineer Features
+
+Drop ID/constant columns, compute pay relative to peers (same role + level), and build binary risk flags.
+
+```{r load-features}
+drop_cols <- c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours")
+
+df <- read_csv("CaseStudy1-data.csv", show_col_types = FALSE) |>
+  select(-any_of(drop_cols)) |>
+  group_by(JobRole, JobLevel) |>
+  mutate(pay_ratio = MonthlyIncome / median(MonthlyIncome)) |>
+  ungroup() |>
+  mutate(
+    overtime     = as.integer(OverTime == "Yes"),
+    single       = as.integer(MaritalStatus == "Single"),
+    no_stock     = as.integer(StockOptionLevel == 0),
+    travel_freq  = as.integer(BusinessTravel == "Travel_Frequently"),
+    far_commute  = as.integer(DistanceFromHome >= 15),
+    low_wlb      = as.integer(WorkLifeBalance <= 1),
+    hopper       = as.integer(NumCompaniesWorked >= 4),
+    young        = as.integer(Age < 30),
+    level1       = as.integer(JobLevel == 1),
+    promo_gap    = YearsSinceLastPromotion / (YearsAtCompany + 1),
+    strain_count = overtime + travel_freq + far_commute + low_wlb + single
+  )
+
+base_rate <- mean(df$Attrition == "Yes")
+```
+
+Base attrition rate: **`r scales::percent(base_rate, accuracy = 0.1)`**
+
+## 2. Modeling Table
+
+One feature set shared by both models.
+
+```{r model-table}
+binary_flags     <- c("overtime", "no_stock", "low_wlb", "young", "level1")
+continuous_feats <- c("Age")
+knn_feats        <- c(binary_flags, continuous_feats)
+
+model_df <- df |>
+  select(all_of(knn_feats), JobRole, Attrition) |>
+  mutate(
+    JobRole   = as.factor(JobRole),
+    Attrition = factor(Attrition, levels = c("Yes", "No"))
+  ) |>
+  drop_na()
+```
+
+## 3. Train/Test Split
+
+Stratified 70/30 split, used by both models.
+
+```{r split}
+set.seed(42)
+idx   <- createDataPartition(model_df$Attrition, p = 0.7, list = FALSE)
+train <- model_df[idx, ]
+test  <- model_df[-idx, ]
+
+# NB wants categorical flags as factors; kNN wants them numeric (for scaling)
+nb_prep <- function(d) mutate(d, across(all_of(binary_flags), ~ factor(.x, levels = 0:1)))
+```
+
+## 4. Fit Models
+
+- **kNN** — numeric features only, centered/scaled, `k` tuned via 5-fold CV for Sensitivity.
+- **Naive Bayes** — factor flags + Age + JobRole, Laplace smoothing.
+
+```{r fit-models}
+set.seed(42)
+knn_fit <- train(
+  x          = train[knn_feats],
+  y          = train$Attrition,
+  method     = "knn",
+  preProcess = c("center", "scale"),
+  metric     = "Sens",
+  tuneGrid   = data.frame(k = seq(3, 21, 2)),
+  trControl  = trainControl(
+    method          = "cv",
+    number          = 5,
+    classProbs      = TRUE,
+    summaryFunction = twoClassSummary
+  )
+)
+
+nb_fit <- naiveBayes(Attrition ~ ., data = nb_prep(train), laplace = 1)
+
+probs <- list(
+  kNN           = predict(knn_fit, test[knn_feats], type = "prob")$Yes,
+  `Naive Bayes` = predict(nb_fit, nb_prep(test), type = "raw")[, "Yes"]
+)
+```
+
+Best `k`: **`r knn_fit$bestTune$k`**
+
+## 5. Helpers
+
+```{r helpers}
+classify <- function(prob, th) {
+  factor(ifelse(prob >= th, "Yes", "No"), levels = c("Yes", "No"))
+}
+
+metrics <- function(cm, model) {
+  tibble(
+    Model       = model,
+    Accuracy    = unname(cm$overall["Accuracy"]),
+    Sensitivity = unname(cm$byClass["Sensitivity"]),
+    Specificity = unname(cm$byClass["Specificity"])
+  )
+}
+
+sweep <- function(prob, model, ths = seq(0.05, round(base_rate, 2), by = 0.01)) {
+  map_dfr(ths, \(th) {
+    confusionMatrix(classify(prob, th), test$Attrition, positive = "Yes") |>
+      metrics(model) |>
+      mutate(Threshold = th, .after = Model)
+  })
+}
+
+# Highest threshold that keeps Sensitivity >= target (maximizes Specificity)
+pick_cutoff <- function(sw, min_sens = 0.60) {
+  ok <- filter(sw, Sensitivity >= min_sens)
+  if (nrow(ok) == 0) {
+    warning(sprintf("%s: no threshold reaches %.0f%% sensitivity; using lowest",
+                    sw$Model[1], 100 * min_sens))
+    return(min(sw$Threshold))
+  }
+  max(ok$Threshold)
+}
+
+plot_cm <- function(cm, title) {
+  m <- metrics(cm, title)
+  as.data.frame(cm$table) |>
+    group_by(Reference) |>
+    mutate(pct = Freq / sum(Freq)) |>
+    ungroup() |>
+    ggplot(aes(Prediction, Reference, fill = pct)) +
+    geom_tile() +
+    geom_text(aes(label = Freq), size = 5) +
+    scale_fill_gradient(low = "white", high = "steelblue", limits = c(0, 1)) +
+    scale_y_discrete(limits = rev) +
+    labs(
+      title = title, x = "Predicted", y = "Actual", fill = "% of actual",
+      caption = sprintf("Accuracy %.1f%%  |  Sensitivity %.1f%%  |  Specificity %.1f%%",
+                        100 * m$Accuracy, 100 * m$Sensitivity, 100 * m$Specificity)
+    ) +
+    theme_minimal(base_size = 14)
+}
+```
+
+## 6. Threshold Sweep & Cutoff Selection
+
+Sweep cutoffs from 0.05 up to the base rate; pick the highest cutoff that keeps Sensitivity ≥ 60%.
+
+```{r sweep}
+sweeps  <- imap(probs, sweep)
+cutoffs <- map_dbl(sweeps, pick_cutoff)
+```
+
+### kNN sweep
+
+```{r sweep-knn}
+sweeps$kNN |> mutate(across(where(is.double), ~ round(.x, 3)))
+```
+
+### Naive Bayes sweep
+
+```{r sweep-nb}
+sweeps$`Naive Bayes` |> mutate(across(where(is.double), ~ round(.x, 3)))
+```
+
+## 7. Final Evaluation
+
+```{r evaluate}
+cms <- imap(probs, \(p, m) {
+  confusionMatrix(classify(p, cutoffs[[m]]), test$Attrition, positive = "Yes")
+})
+
+comparison <- imap_dfr(cms, metrics) |>
+  mutate(Cutoff = unname(cutoffs[Model]), .after = Model) |>
+  mutate(across(c(Accuracy, Sensitivity, Specificity), ~ round(.x * 100, 1)))
+
+knitr::kable(comparison, caption = "Model comparison at selected cutoffs (%)")
+```
+
+## 8. Confusion Matrices
+
+```{r plots}
+plots <- imap(cms, \(cm, m) plot_cm(cm, sprintf("%s (Cutoff = %.2f)", m, cutoffs[[m]])))
+```
+
+### kNN
+
+```{r plot-knn}
+plots$kNN
+```
+
+### Naive Bayes
+
+```{r plot-nb}
+plots$`Naive Bayes`
+```
+
+### Side by side
+
+```{r plot-both, fig.width = 12, fig.height = 5}
+p_both <- plots$kNN + plots$`Naive Bayes`
+p_both
+```
+
+```{r save-plots, include=FALSE}
+ggsave("cm_knn.png",        plots$kNN,           width = 6,  height = 5, dpi = 300)
+ggsave("cm_nb.png",         plots$`Naive Bayes`, width = 6,  height = 5, dpi = 300)
+ggsave("cm_comparison.png", p_both,              width = 12, height = 5, dpi = 300)
+```

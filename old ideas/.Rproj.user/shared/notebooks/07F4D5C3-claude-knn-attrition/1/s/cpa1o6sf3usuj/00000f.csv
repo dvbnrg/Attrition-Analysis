@@ -1,0 +1,7 @@
+"0","csv <- ""CaseStudy1-data.csv""   # keep this file next to the Rmd"
+"0",""
+"0","raw <- read_csv(csv, show_col_types = FALSE)"
+"0","df <- raw %>%"
+"0","  select(-any_of(c(""ID"", ""EmployeeNumber"", ""EmployeeCount"", ""Over18"", ""StandardHours""))) %>%"
+"0","  mutate(y = as.integer(Attrition == ""Yes""))"
+"0","base_rate <- mean(df$y)"

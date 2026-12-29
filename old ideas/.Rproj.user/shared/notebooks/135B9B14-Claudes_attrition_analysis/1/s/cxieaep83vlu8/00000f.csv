@@ -1,0 +1,5 @@
+"0","p_role  <- plot_rate(df, ""JobRole"", title = ""Attrition by job role"", flip = TRUE)"
+"0","p_dept  <- plot_rate(df, ""Department"", title = ""Attrition by department"")"
+"0","p_level <- plot_rate(df, ""JobLevel"", title = ""Attrition by job level"","
+"0","                     subtitle = ""Level 1 = entry, 5 = most senior. Dashed line = company average."")"
+"0","p_role | (p_dept / p_level)"

@@ -1,0 +1,1297 @@
+---
+title: "Employee Attrition Analysis"
+subtitle: "Hypotheses, EDA, Hypothesis Tests, Replacement Cost & Driver Selection"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    code_folding: show
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 9, fig.height = 5)
+```
+
+```{r libs}
+# install.packages(c("readr", "dplyr", "tidyr", "ggplot2", "patchwork",
+#                    "forcats", "broom", "scales"))
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+library(forcats)
+library(broom)
+
+# Null-default operator (base R only has it from 4.4)
+`%||%` <- function(a, b) if (is.null(a)) b else a
+```
+
+# Overview
+
+**Baseline:** 870 employees, 140 with `Attrition = Yes` (16.1%). The target is class-imbalanced, so judge models on **sensitivity and specificity** (goal: at least 60% on both under stratified cross-validation), not accuracy.
+
+**Caveat:** this is a snapshot. It shows association, not cause.
+
+**How to read the plots in this document**
+
+- Every plot has a one-line "how to read it" subtitle inside the chart.
+- Every plot is followed by a **Key takeaway** box: what it shows, and what it does *not* show.
+- Bars are attrition rates (% who left). The **dashed line is the company average (16.1%)**. A bar well above the line is a risk group; well below is a protective group.
+- Always check the **n=** label. A tall bar with n under ~50 is a hint, not a finding.
+- The takeaway numbers were computed from `CaseStudy1-data.csv`. Values like medians and rates should match your output exactly. P-values may differ in the last digit.
+
+**Structure**
+
+1. Data cleaning and feature hygiene
+2. Hypothesis register (what to test and why)
+3. Baseline EDA (every variable vs. attrition)
+4. Derived features
+5. Hypothesis tests (compounding, pay, timing, hidden structure)
+6. Replacement-cost hypotheses
+7. Selecting the final top three drivers
+8. Evidence scorecard
+
+# Data Cleaning & Feature Hygiene
+
+**Drop before any testing or modeling:**
+
+- `ID`, `EmployeeNumber`: identifiers
+- `EmployeeCount` (always 1), `Over18` (always Y), `StandardHours` (always 80): constants
+
+**Suspected noise:** `DailyRate`, `HourlyRate`, `MonthlyRate` historically behave as random fields in this benchmark. Test them to confirm a null result, but don't rely on them. The real pay signal is in `MonthlyIncome`.
+
+```{r load}
+raw <- read_csv("CaseStudy1-data.csv")
+glimpse(raw)
+
+drop_cols <- intersect(c("ID", "EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"),
+                       names(raw))
+
+df <- raw %>%
+  select(-all_of(drop_cols)) %>%
+  mutate(Attrition   = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01 = as.integer(Attrition == "Yes"))
+
+# Sanity check: expect 870 rows, ~16.1% attrition
+df %>% count(Attrition) %>% mutate(pct = round(100 * n / sum(n), 1))
+base_rate <- mean(df$Attrition01)
+
+# Constants really are constant?
+sapply(raw[c("EmployeeCount", "Over18", "StandardHours")], n_distinct)
+```
+
+# Hypothesis Register
+
+## Tier 1: Primary suspects (likely top three)
+
+| ID | Hypothesis | Dataset signal | Test |
+|---|---|---|---|
+| **H1** | Overtime drives burnout and exits | 31.7% attrition with overtime vs. 9.7% without (~3.3x the rate, ~4.3x the odds). Groups: 252 vs. 618 | Chi-square, odds ratio, bars by role and income tier |
+| **H2** | Under-compensation vs. role peers drives exits | Leaver median income ~$3.2K vs. ~$5.2K for stayers; 26% attrition at Job Level 1. Note: much of this gap is job level, so the peer-relative test (`pay_ratio`) is the real test | Wilcoxon on `pay_ratio` within JobRole + JobLevel |
+| **H3** | Stock options retain people ("golden handcuffs") | 25.9% at level 0, 7.6% at level 1, 3.7% at level 2, but 21.8% at level 3 (n=55, not a clean trend) | Chi-square, trend test on levels 0-2; check confounding with `MaritalStatus` |
+
+## Tier 2: Career stage, engagement, environment
+
+| ID | Hypothesis | Dataset signal | Test |
+|---|---|---|---|
+| **H4** | Low job involvement precedes exits | Levels 1–4: 46.8%, 19.3%, 13.0%, 8.6% (level 1 has only 47 people, show uncertainty) | Trend test with CIs; control for role and overtime |
+| **H5** | Single employees are more mobile | Single 26%, Married 14%, Divorced 6% | Chi-square; control for age and stock options |
+| **H6** | Some roles are churn hotspots | Sales Rep ~45%, HR ~22%, Lab Tech ~20%, Directors ~2% | Chi-square with standardized residuals; adjust for pay |
+| **H7** | Early-career vulnerability | Leaver median age 32 vs. 36; risk highest under 3 years at company | Wilcoxon, density plots |
+| **H8** | Promotion stagnation | Long time since promotion relative to tenure | Wilcoxon on promo gap, Kaplan-Meier |
+| **H9** | Job-hopping habit persists | High `NumCompaniesWorked` vs. career length | Wilcoxon on tenure per employer |
+| **H10** | Travel load and poor work-life balance | Frequent travel 22%; WLB level 1 35% | Proportion tests; travel x WLB interaction |
+| **H11** | Manager instability | `YearsWithCurrManager < 2` | Logistic odds ratio / log-rank |
+| **H12** | Commute distance | Weak so far; may matter with travel/overtime | Quantile bins; interaction with role |
+
+## Tier 3: Likely noise (keep as controls)
+
+`Gender`, `Education`, `EducationField`, `PerformanceRating`, `TrainingTimesLastYear`, `PercentSalaryHike`, `RelationshipSatisfaction`.
+
+## Interaction hypotheses
+
+1. **Burnout compounder:** `OverTime` x low `pay_ratio`. Overworked and underpaid should be the worst combination.
+2. **Engagement buffer:** `OverTime` x low `JobSatisfaction`. Satisfaction may cushion overtime.
+3. **Flight-risk archetype:** Single x JobLevel 1 x Age < 30.
+4. **Equity offset:** `OverTime` x `StockOptionLevel > 0`. Does equity flatten the overtime effect?
+
+## Extended hypotheses (tested in Section 5)
+
+**Compounding (test before single factors)**
+
+- **E1 Strain count:** overtime + frequent travel + long commute + low WLB + single. Does attrition climb with the count?
+- **E2 Overtime x low pay:** extra hours without pay upside is probably the real trigger.
+
+**Pay, sharper**
+
+- **E3 Underpaid for experience:** a 10-year veteran paid like a 3-year hire is a flight risk even near the role median.
+- **E4 Low raise despite high performance:** top performers with average raises should leave more.
+
+**Timing**
+
+- **E5 Two spikes:** attrition peaks at 0–2 years (bad fit) and again around 5–7 (stalled).
+- **E6 New manager:** low `YearsWithCurrManager` may matter more than tenure.
+- **E7 Stuck in role:** long time in role with no promotion is different from "not promoted yet."
+
+**Hidden structure**
+
+- **E8 Role-specific drivers:** run key tests within each JobRole (Simpson's paradox check).
+- **E9 Satisfaction mismatch:** satisfied people who leave anyway point to outside pull, and pay should explain them.
+- **E10 Job-hopper habit:** control for age (6 jobs by age 30 may leave regardless).
+- **E11 Training:** low `TrainingTimesLastYear` among leavers. Cheap to test, cheap to fix.
+
+# Baseline EDA
+
+Three plot types appear below:
+
+- **Rate bars:** % who left in each group.
+- **Violin + box:** how a number (age, income...) is spread among stayers vs. leavers. The labeled value is the median.
+- **Faceted panels:** the same chart repeated for several related variables so you can compare them side by side.
+
+```{r eda-helpers}
+cols <- c(No = "#4C78A8", Yes = "#E45756")
+pct_base <- scales::percent(base_rate, accuracy = 0.1)
+
+rate_sub <- paste0("Each bar = % of employees in that group who left. Label = % and group size (n). ",
+                   "Dashed line = company average (", pct_base, ").")
+num_sub  <- paste0("'Yes' = left, 'No' = stayed. Box = middle 50% of people, thick line = median ",
+                   "(labeled), wider violin = more people at that value.")
+
+# Bar label with a white background so the dashed average line never strikes through the text
+lbl <- function(mapping, size = 3, ...) {
+  geom_label(mapping = mapping, size = size, fill = "white", label.size = 0,
+             label.padding = unit(0.12, "lines"), show.legend = FALSE, ...)
+}
+
+# Attrition rate (% Yes) per category, counts labeled.
+# Pass subtitle = NULL when the plot sits in a multi-panel layout that has one shared subtitle.
+plot_rate <- function(data, var, title = NULL, subtitle = rate_sub, flip = FALSE, xlab = NULL) {
+  d <- data %>%
+    group_by(.data[[var]]) %>%
+    summarise(n = n(), rate = mean(Attrition == "Yes"), .groups = "drop")
+  # Binned / ordinal variables keep their natural order; text categories are sorted by rate
+  d$grp <- if (is.factor(d[[var]])) {
+    d[[var]]
+  } else if (is.numeric(d[[var]])) {
+    factor(d[[var]])
+  } else {
+    fct_reorder(d[[var]], d$rate, .desc = !flip)
+  }
+  p <- ggplot(d, aes(grp, rate)) +
+    geom_col(fill = cols["Yes"]) +
+    geom_hline(yintercept = mean(data$Attrition == "Yes"), linetype = "dashed") +
+    (if (flip) {
+      lbl(aes(label = paste0(round(rate * 100), "% (n=", n, ")")), hjust = -0.05, vjust = 0.5)
+    } else {
+      lbl(aes(label = paste0(round(rate * 100), "%\n(n=", n, ")")), vjust = -0.1)
+    }) +
+    scale_y_continuous(labels = scales::percent,
+                       expand = expansion(mult = c(0, if (flip) 0.35 else 0.3))) +
+    labs(title = title %||% paste(var, "vs Attrition"), subtitle = subtitle,
+         x = xlab %||% var, y = "% who left") +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+  if (flip) p <- p + coord_flip()
+  p
+}
+
+# Shared title/subtitle for side-by-side layouts, so panel subtitles never run into each other
+shared <- function(title, subtitle) {
+  plot_annotation(title = title, subtitle = subtitle,
+                  theme = theme(plot.title = element_text(face = "bold", size = 13),
+                                plot.subtitle = element_text(size = 9, color = "grey30")))
+}
+
+# Distribution of a numeric variable split by Attrition (violin + box + median label)
+plot_num <- function(data, var, title = NULL, subtitle = num_sub) {
+  ggplot(data, aes(Attrition, .data[[var]], fill = Attrition)) +
+    geom_violin(alpha = 0.4, color = NA) +
+    geom_boxplot(width = 0.25, outlier.alpha = 0.3) +
+    stat_summary(fun = median, geom = "label", aes(label = round(after_stat(y), 1)),
+                 position = position_nudge(x = 0.33), size = 3, fill = "white",
+                 show.legend = FALSE) +
+    scale_fill_manual(values = cols) +
+    labs(title = title %||% var, subtitle = subtitle, x = NULL, y = var) +
+    theme_minimal() +
+    theme(legend.position = "none", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Many numeric variables, faceted (median labeled)
+plot_num_facets <- function(data, vars, title, subtitle = num_sub) {
+  data %>%
+    select(Attrition, all_of(vars)) %>%
+    pivot_longer(-Attrition, names_to = "variable", values_to = "value") %>%
+    ggplot(aes(Attrition, value, fill = Attrition)) +
+    geom_boxplot(outlier.alpha = 0.3) +
+    stat_summary(fun = median, geom = "label", aes(label = round(after_stat(y), 1)),
+                 position = position_nudge(x = 0.33), size = 2.8, fill = "white",
+                 show.legend = FALSE) +
+    scale_fill_manual(values = cols) +
+    facet_wrap(~variable, scales = "free_y") +
+    labs(title = title, subtitle = subtitle, x = NULL, y = NULL) +
+    theme_minimal() +
+    theme(legend.position = "none", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Many ordinal (1-4) variables: attrition rate by level, faceted
+plot_rate_facets <- function(data, vars, title,
+                             subtitle = paste0("Each bar = % who left at that rating (1 = lowest, 4 = highest). ",
+                                               "Dashed line = company average (", pct_base, ").")) {
+  data %>%
+    select(Attrition, all_of(vars)) %>%
+    pivot_longer(-Attrition, names_to = "variable", values_to = "level") %>%
+    group_by(variable, level) %>%
+    summarise(rate = mean(Attrition == "Yes"), n = n(), .groups = "drop") %>%
+    ggplot(aes(factor(level), rate)) +
+    geom_col(fill = cols["Yes"]) +
+    geom_hline(yintercept = mean(data$Attrition == "Yes"), linetype = "dashed") +
+    lbl(aes(label = paste0(round(rate * 100), "%\n(n=", n, ")")), vjust = -0.1, size = 2.8) +
+    scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.3))) +
+    facet_wrap(~variable) +
+    labs(title = title, subtitle = subtitle, x = "Rating level", y = "% who left") +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+
+# Chi-square + Cramer's V
+chi_test <- function(data, var) {
+  tab <- table(data[[var]], data$Attrition)
+  ct <- suppressWarnings(chisq.test(tab))
+  v <- sqrt(unname(ct$statistic) / (sum(tab) * (min(dim(tab)) - 1)))
+  tibble(variable = var, p_value = ct$p.value, cramers_v = round(v, 3))
+}
+```
+
+## Single-variable plots
+
+### Department
+
+```{r eda-dept}
+plot_rate(df, "Department", title = "Which department loses the most people?")
+```
+
+> **Key takeaway**
+>
+> - Sales loses **21.6%** of its people, about 1.6x the rate of R&D (**13.3%**). HR sits at 17.1% but has only 35 people.
+> - Department is a blunt label. The real hotspot is one *role* inside Sales (see the role plot below).
+
+### Age
+
+```{r eda-age}
+plot_num(df, "Age", title = "Are leavers younger than stayers?")
+ggplot(df, aes(Age, fill = Attrition)) +
+  geom_density(alpha = 0.5) +
+  scale_fill_manual(values = cols) +
+  labs(title = "Where do leavers and stayers sit on the age scale?",
+       subtitle = "Each curve shows where ages cluster. Where red is above blue, leavers are over-represented at that age.",
+       y = "Share of group (density)") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - Median age is **32 for leavers vs. 36 for stayers**. The whole leaver curve is shifted about 3–4 years younger (middle half: 28–39 vs. 31–43).
+> - By age band: **under 30 leave at 28%**, 30s at 14%, 40s at 10%, 50+ at 15%. Under-30s are 21% of staff.
+> - Age and tenure overlap heavily. Don't treat it as an independent driver until it's tested alongside `YearsAtCompany` and `JobLevel`.
+
+### Education
+
+```{r eda-edu, fig.height=6}
+p_edu  <- plot_rate(df, "Education", title = "Attrition by education level",
+                    subtitle = "Education level 1 (lowest) to 5 (highest). Dashed line = company average.")
+p_edf  <- plot_rate(df, "EducationField", title = "Attrition by field of study", flip = TRUE)
+p_edu / p_edf
+```
+
+> **Key takeaway**
+>
+> - Education level drifts down (18% at level 1 to 12% at level 5), but the pattern is **not statistically significant** (p about 0.6). Level 5 has only 26 people.
+> - Field of study: HR (27%, n=15), Technical Degree (23%) and Marketing (20%) look high, but the overall test is not significant (p about 0.27) and the groups are small.
+> - **Use as controls, not drivers.**
+
+### Stock options, raise size and income
+
+```{r eda-pay-stock, fig.width=11, fig.height=6}
+p_stock  <- plot_rate(df, "StockOptionLevel", title = "Attrition by stock option level", subtitle = NULL)
+p_hike   <- plot_num(df, "PercentSalaryHike", title = "Raise size (%)", subtitle = NULL)
+p_income <- plot_num(df, "MonthlyIncome", title = "Monthly income ($)", subtitle = NULL)
+(p_stock | (p_hike / p_income)) +
+  shared("Do stock options, raise size or income separate leavers from stayers?",
+         paste0("Left: % who left at each stock option level (dashed line = company average, ", pct_base, ").\n",
+                "Right: 'Yes' = left, 'No' = stayed. Box = middle 50% of people, thick line = median (labeled)."))
+```
+
+> **Key takeaway**
+>
+> - **Stock options are a big separator.** No options: **25.9%** leave. Level 1: **7.6%**. Level 2: **3.7%**.
+> - Careful: level 3 jumps back to **21.8%** (n=55). The relationship is not a clean "more is better" ladder, so don't read it as a straight trend.
+> - **Raise size shows nothing:** median 14% for both groups.
+> - **Income shows a big gap:** leavers' median is **$3,171** vs. **$5,209** for stayers. But income is tangled up with job level (next sections test whether pay *relative to peers* matters).
+
+```{r eda-stock-income}
+df %>%
+  mutate(income_tier = factor(ntile(MonthlyIncome, 3), labels = c("Low", "Mid", "High")),
+         StockOptionLevel = factor(StockOptionLevel)) %>%
+  group_by(income_tier, StockOptionLevel) %>%
+  summarise(rate = mean(Attrition == "Yes"), n = n(), .groups = "drop") %>%
+  mutate(xpos = as.integer(StockOptionLevel) + (as.integer(income_tier) - 2) * 0.27) %>%
+  ggplot(aes(xpos, rate, fill = income_tier)) +
+  geom_col(width = 0.25) +
+  geom_hline(yintercept = base_rate, linetype = "dashed") +
+  lbl(aes(y = pmax(rate, 0.04), label = paste0(round(rate * 100), "%")), vjust = -0.1, size = 2.7) +
+  geom_text(aes(y = 0, label = paste0("n=", n)), vjust = -0.5, size = 2.2, color = "grey15") +
+  scale_x_continuous(breaks = 1:4, labels = 0:3) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.2))) +
+  scale_fill_brewer(palette = "Blues", name = "Income tier\n(thirds)") +
+  labs(title = "Do stock options protect people at every income level?",
+       subtitle = "Employees split into income thirds (low/mid/high). Bars = % who left at each stock option level. Dashed line = company average.",
+       x = "Stock option level", y = "% who left") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **Low income and no options is the danger zone: 40% leave** (n=137), about 2.5x the company average.
+> - Options help at every income level: low income 40% to 13% (level 1); mid income 21% to 3%; high income 15% to 7%.
+> - Level 3 bars are elevated everywhere (19–25%) but are tiny groups (15–24 people). Don't over-read them.
+
+### Work-life balance and overtime
+
+```{r eda-wlb-ot, fig.width=11, fig.height=5}
+p_wlb <- plot_rate(df, "WorkLifeBalance", title = "By work-life balance rating", subtitle = NULL,
+                   xlab = "Work-life balance (1 = worst, 4 = best)")
+p_ot  <- plot_rate(df, "OverTime", title = "By overtime", subtitle = NULL, xlab = "Works overtime?")
+(p_ot | p_wlb) +
+  shared("Do overtime and poor work-life balance predict leaving?", rate_sub)
+```
+
+> **Key takeaway**
+>
+> - **Overtime is the biggest single separator:** **31.7%** of overtime workers left vs. **9.7%** of everyone else (about 3.3x the rate, 4.3x the odds).
+> - Overtime workers are **29% of staff but 57% of leavers** (80 of 140).
+> - Work-life balance: only the **worst rating (1)** stands out (**35%**, n=48). Ratings 2–4 are all 13–16%. Treat it as a red-flag marker, not a gradient.
+
+### Pay fields
+
+```{r eda-pay-fields, fig.height=6}
+plot_num_facets(df,
+                c("MonthlyIncome", "HourlyRate", "DailyRate", "MonthlyRate", "PercentSalaryHike"),
+                "Which pay columns actually separate leavers from stayers?")
+```
+
+> **Key takeaway**
+>
+> - Only **MonthlyIncome** separates the groups (**$3,171** vs. **$5,209** median).
+> - `HourlyRate`, `DailyRate` and `MonthlyRate` are **noise**: medians differ a little, in inconsistent directions, and none is significant (p about 0.2–0.3). `PercentSalaryHike` is identical (14 vs. 14).
+> - This confirms the Data Cleaning note: **drop the three "Rate" columns from the models.**
+
+### Satisfaction and involvement
+
+```{r eda-satisfaction, fig.height=6}
+plot_rate_facets(df,
+                 c("JobInvolvement", "JobSatisfaction", "EnvironmentSatisfaction",
+                   "RelationshipSatisfaction", "WorkLifeBalance"),
+                 "Do lower engagement and satisfaction scores predict leaving?")
+```
+
+> **Key takeaway**
+>
+> - **Job involvement is the strongest:** 47% leave at level 1 (n=47), then 19%, 13%, 9% as involvement rises. A steady staircase.
+> - **Job satisfaction** shows a gentler staircase (21% to 10%).
+> - **Environment satisfaction:** only level 1 stands out (24% vs. about 14% elsewhere).
+> - **Relationship satisfaction is flat and not significant.** Keep as a control.
+> - Level-1 groups are small (47 to 48 people). The direction is believable, but the exact percentages are noisy.
+
+### Tenure, role and manager clocks
+
+```{r eda-tenure, fig.height=6}
+plot_num_facets(df,
+                c("TotalWorkingYears", "YearsAtCompany", "YearsInCurrentRole",
+                  "YearsSinceLastPromotion", "YearsWithCurrManager"),
+                "Are leavers 'newer' on every experience clock?")
+```
+
+> **Key takeaway**
+>
+> - Leavers are lower on four of five clocks (medians, leavers vs. stayers): total working years **6.5 vs. 10**, years at company **3 vs. 6**, years in current role **2 vs. 3**, years with current manager **2 vs. 3**.
+> - **Years since last promotion is identical (1 vs. 1, p about 0.37).** Leavers aren't waiting longer for promotions than stayers.
+> - These clocks all move together, so expect them to be redundant in the models.
+
+### Role, department and job level
+
+```{r eda-role-dept-level, fig.height=7, fig.width=11}
+p_role  <- plot_rate(df, "JobRole", title = "By job role", flip = TRUE, subtitle = NULL)
+p_dept  <- plot_rate(df, "Department", title = "By department", subtitle = NULL)
+p_level <- plot_rate(df, "JobLevel", title = "By job level (1 = entry, 5 = most senior)", subtitle = NULL)
+(p_role | (p_dept / p_level)) +
+  shared("Which roles, departments and levels lose the most people?", rate_sub)
+```
+
+> **Key takeaway**
+>
+> - **Sales Representatives are the outlier: 45%** (24 of 53 left), nearly 3x the company average. HR (22%), Lab Technicians (20%) and Research Scientists (19%) come next.
+> - Directors barely leave: Manufacturing Director **2.3%**, Research Director **2.0%**.
+> - **Level 1 holds the headcount loss:** 26% attrition, 38% of staff, but **61% of leavers**. Levels 2–5 range from 5% to 13% with no clean ladder (level 5 is 11%, n=37).
+
+### Commute distance
+
+```{r eda-distance}
+plot_num(df, "DistanceFromHome", title = "Do leavers live farther away?")
+df %>%
+  mutate(dist_bin = cut(DistanceFromHome, c(0, 5, 10, 20, Inf),
+                        labels = c("1-5", "6-10", "11-20", "21+"))) %>%
+  plot_rate("dist_bin", title = "Attrition by commute distance (binned)",
+            xlab = "Distance from home (binned)")
+```
+
+> **Key takeaway**
+>
+> - Leavers' median distance is **9 vs. 7** (modest, p about 0.03).
+> - The bins show a **threshold, not a slope:** 1–10 miles/km is 13–14%, then **11–20 is 20%** and **21+ is 24%**.
+> - Likely a secondary factor. Check whether it compounds with travel and overtime (see E1).
+
+### Time since last promotion
+
+```{r eda-promo}
+plot_num(df, "YearsSinceLastPromotion", title = "Do leavers wait longer for promotions?")
+df %>%
+  mutate(promo_bin = cut(YearsSinceLastPromotion, c(-1, 0, 2, 5, Inf),
+                         labels = c("0", "1-2", "3-5", "6+"))) %>%
+  plot_rate("promo_bin", title = "Attrition by years since last promotion (binned)",
+            xlab = "Years since last promotion (binned)")
+```
+
+> **Key takeaway**
+>
+> - **No stagnation signal on its own.** Median is 1 year for both groups.
+> - The bins are U-shaped, not rising: 0 years = 18%, 1–2 = 15%, 3–5 = 10%, **6+ = 18%**. The "0 years" group includes new hires, who leave more for other reasons.
+> - A promotion gap may only matter in combination with long time in role (see E7).
+
+### Marital status, travel and involvement
+
+```{r eda-marital-travel, fig.width=12, fig.height=5}
+p_ms  <- plot_rate(df, "MaritalStatus", title = "Marital status", subtitle = NULL)
+p_bt  <- plot_rate(df, "BusinessTravel", title = "Business travel", subtitle = NULL)
+p_inv <- plot_rate(df, "JobInvolvement", title = "Job involvement (1 = lowest, 4 = highest)",
+                   subtitle = NULL)
+(p_ms | p_bt | p_inv) +
+  shared("Do marital status, travel and job involvement predict leaving?", rate_sub)
+```
+
+> **Key takeaway**
+>
+> - **Single employees leave at 26%**, vs. 14% married and 6% divorced. Singles are 31% of staff but **50% of leavers**.
+> - **Travel:** frequent travelers 22%, rare 15%, none 12%. A modest effect (p about 0.05).
+> - **Watch the overlap:** all 269 single employees have stock option level 0, so "single" and "no stock options" are partly the same people. The Core Tests section separates them.
+
+## Significance scan
+
+Quick ranking of every variable by how strongly it relates to attrition. Cramér's V is the effect size (about 0.1 = small, 0.2 = moderate, 0.3+ = strong).
+
+```{r scan-cat}
+cat_vars <- c("Department", "EducationField", "Education", "WorkLifeBalance",
+              "OverTime", "StockOptionLevel", "JobRole", "JobLevel", "JobInvolvement",
+              "JobSatisfaction", "EnvironmentSatisfaction",
+              "RelationshipSatisfaction", "MaritalStatus", "BusinessTravel",
+              "Gender", "PerformanceRating", "TrainingTimesLastYear")
+cat_vars <- intersect(cat_vars, names(df))
+bind_rows(lapply(cat_vars, function(v) chi_test(df, v))) %>% arrange(p_value)
+```
+
+```{r scan-num}
+num_vars <- c("Age", "MonthlyIncome", "HourlyRate", "DailyRate", "MonthlyRate",
+              "PercentSalaryHike", "DistanceFromHome", "TotalWorkingYears",
+              "YearsAtCompany", "YearsInCurrentRole",
+              "YearsSinceLastPromotion", "YearsWithCurrManager", "NumCompaniesWorked")
+bind_rows(lapply(num_vars, function(v) {
+  tibble(variable = v,
+         median_no  = median(df[[v]][df$Attrition == "No"]),
+         median_yes = median(df[[v]][df$Attrition == "Yes"]),
+         p_value = wilcox.test(df[[v]] ~ df$Attrition)$p.value)
+})) %>% arrange(p_value)
+```
+
+> **Key takeaway**
+>
+> - **Strongest categorical variables** (all p < 0.001, V about 0.2–0.3): `OverTime`, `JobRole`, `StockOptionLevel`, `JobInvolvement`, `JobLevel`, `MaritalStatus`.
+> - **Strongest numeric variables** (p < 0.001): `TotalWorkingYears`, `MonthlyIncome`, `YearsAtCompany`, `YearsInCurrentRole`, `YearsWithCurrManager`, `Age`. These are all measures of "how established is this person" and will be collinear.
+> - **Noise (p > 0.1):** `Gender`, `Education`, `PerformanceRating`, `RelationshipSatisfaction`, the three Rate columns, `PercentSalaryHike`, `YearsSinceLastPromotion`.
+
+# Derived Features
+
+`JobLevel`, `MonthlyIncome` and `TotalWorkingYears` are highly correlated. These ratios reduce that overlap and surface non-linear signal.
+
+```{r features}
+df <- df %>%
+  # Pay vs peers in the same role + level
+  group_by(JobRole, JobLevel) %>%
+  mutate(pay_ratio = MonthlyIncome / median(MonthlyIncome)) %>%
+  ungroup() %>%
+  # Raise size relative to others with the same performance rating
+  group_by(PerformanceRating) %>%
+  mutate(hike_tier = ifelse(PercentSalaryHike <= median(PercentSalaryHike),
+                            "Below-median raise", "Above-median raise")) %>%
+  ungroup()
+
+# Pay vs what experience + role + level would predict (negative residual = underpaid for experience)
+exp_model <- lm(log(MonthlyIncome) ~ JobLevel + JobRole + TotalWorkingYears, data = df)
+df$pay_resid <- resid(exp_model)
+
+df <- df %>%
+  mutate(
+    # Relative compensation
+    IncomePerLevel         = MonthlyIncome / JobLevel,
+    income_per_year_worked = MonthlyIncome / (TotalWorkingYears + 1),
+    low_pay  = ifelse(pay_ratio < 0.85, "Paid <85% of peers", "Paid >=85% of peers"),
+    pay_tier = cut(pay_resid, quantile(pay_resid, 0:4 / 4), include.lowest = TRUE,
+                   labels = c("Most underpaid", "Q2", "Q3", "Most overpaid")),
+
+    # Career progression and loyalty
+    promo_gap            = YearsSinceLastPromotion / (YearsAtCompany + 1),   # numeric ratio
+    promo_flag           = ifelse(YearsSinceLastPromotion >= 3,
+                                  "3+ yrs since promo", "<3 yrs since promo"),
+    TenureRatio          = YearsAtCompany / (TotalWorkingYears + 1),
+    avg_tenure           = TotalWorkingYears / (NumCompaniesWorked + 1),
+    manager_tenure_ratio = YearsWithCurrManager / (YearsAtCompany + 1),
+    tenure_bin = cut(YearsAtCompany, c(-1, 1, 2, 4, 6, 9, Inf),
+                     labels = c("0-1", "2", "3-4", "5-6", "7-9", "10+")),
+    mgr_bin    = cut(YearsWithCurrManager, c(-1, 0, 1, 3, 6, Inf),
+                     labels = c("0", "1", "2-3", "4-6", "7+")),
+    mgr_new    = YearsWithCurrManager <= 1,
+    mgr_lbl    = ifelse(YearsWithCurrManager <= 1, "Manager <=1 yr", "Manager 2+ yrs"),
+    role_bin   = cut(YearsInCurrentRole, c(-1, 1, 3, 6, Inf),
+                     labels = c("0-1", "2-3", "4-6", "7+")),
+    stuck      = YearsSinceLastPromotion >= 3 & YearsInCurrentRole >= 4,
+    hopper     = ifelse(NumCompaniesWorked >= 4, "4+ prior employers", "<4 prior employers"),
+    age_band   = cut(Age, c(0, 29, 39, 49, Inf), labels = c("<30", "30s", "40s", "50+")),
+
+    # Composite engagement and stress
+    TotalSatisfaction = EnvironmentSatisfaction + JobSatisfaction +
+      RelationshipSatisfaction + WorkLifeBalance,
+    burnout_risk_flag = (OverTime == "Yes") &
+      (WorkLifeBalance <= 2 | BusinessTravel == "Travel_Frequently"),
+    high_risk_demographic = (MaritalStatus == "Single") & (JobLevel == 1) & (Age < 30),
+
+    # Strain index: count of stress factors per person (0-5)
+    strain_count = (BusinessTravel == "Travel_Frequently") +
+      (OverTime == "Yes") +
+      (WorkLifeBalance <= 2) +
+      (DistanceFromHome >= 15) +
+      (MaritalStatus == "Single"),
+    # Plot-friendly version: 4 and 5 factors are merged (only 16 people between them)
+    strain_bin = factor(pmin(strain_count, 4), levels = 0:4, labels = c("0", "1", "2", "3", "4+"))
+  )
+```
+
+# Hypothesis Tests
+
+```{r test-helpers}
+rate_tbl <- function(data, ...) {
+  data %>%
+    group_by(...) %>%
+    summarise(n = n(), rate = mean(Attrition01), .groups = "drop")
+}
+
+# Attrition rate by one variable, optionally split by a second.
+plot_rate_tbl <- function(tbl, x, grp = NULL, title = NULL, subtitle = NULL, xlab = NULL, glab = NULL) {
+  subtitle <- subtitle %||% paste0("Each bar = % who left. Label = % and group size (n). ",
+                                   "Dashed line = company average (", pct_base, ").")
+  tbl <- tbl %>% mutate(.x = factor(.data[[x]]))
+  xlv <- levels(tbl$.x)
+  if (is.null(grp)) {
+    tbl$xpos <- as.integer(tbl$.x); bw <- 0.7
+    p <- ggplot(tbl, aes(xpos, rate)) + geom_col(fill = "#E45756", width = bw)
+  } else {
+    tbl$.g <- factor(tbl[[grp]]); k <- nlevels(tbl$.g)
+    slot <- 0.8 / k                      # each bar gets an equal slot, even if a group is missing
+    tbl$xpos <- as.integer(tbl$.x) + (as.integer(tbl$.g) - (k + 1) / 2) * slot
+    bw <- slot * 0.92
+    p <- ggplot(tbl, aes(xpos, rate, fill = .g)) + geom_col(width = bw) +
+      scale_fill_brewer(palette = "Set2", name = glab %||% grp)
+  }
+  # Single bars: two-line label above the bar. Grouped bars are narrow, so the % goes above the
+  # bar and the group size (n) goes inside the bar base, which keeps neighboring labels apart.
+  lab_layers <- if (is.null(grp)) {
+    list(lbl(aes(label = paste0(round(rate * 100), "%\nn=", n)), vjust = -0.1, size = 2.8))
+  } else {
+    list(lbl(aes(y = pmax(rate, 0.04), label = paste0(round(rate * 100), "%")), vjust = -0.1, size = 2.7),
+         geom_text(aes(y = 0, label = paste0("n=", n)), vjust = -0.5, size = 2.3, color = "grey15"))
+  }
+  p <- p +
+    scale_x_continuous(breaks = seq_along(xlv), labels = xlv)
+  p +
+    geom_hline(yintercept = base_rate, linetype = "dashed") +
+    lab_layers +
+    scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.25))) +
+    labs(x = xlab %||% x, y = "% who left", title = title, subtitle = subtitle) +
+    theme_minimal() +
+    theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+}
+```
+
+## Core hypotheses H1 to H3: formal tests
+
+```{r core-tests}
+# H1 Overtime: chi-square and odds ratio
+tab_ot <- table(df$OverTime, df$Attrition)
+tab_ot
+chisq.test(tab_ot)
+fisher.test(tab_ot)$estimate  # odds ratio (about 4.3)
+
+# H2 Pay vs peers
+wilcox.test(pay_ratio ~ Attrition, data = df)
+df %>% group_by(Attrition) %>%
+  summarise(median_income = median(MonthlyIncome), median_pay_ratio = median(pay_ratio))
+
+# H3 Stock options: chi-square, then trend on levels 0-2 only (level 3 breaks the pattern)
+tab_so <- table(df$StockOptionLevel, df$Attrition)
+tab_so
+chisq.test(tab_so)
+prop.trend.test(tab_so[1:3, "Yes"], rowSums(tab_so)[1:3])
+
+# Confounding: stock options vs marital status
+table(df$MaritalStatus, df$StockOptionLevel)
+rate_tbl(df, MaritalStatus, StockOptionLevel)
+```
+
+> **Key takeaway**
+>
+> - **H1 (overtime): confirmed, strongly.** 80 of 252 overtime workers left vs. 60 of 618 others. The odds of leaving are about **4.3x** higher. (The "3.3x" figure quoted elsewhere is the ratio of *rates*; the odds ratio is larger.)
+> - **H2 (pay vs. peers): weak.** Within the same role and level, leavers' median pay ratio is **0.97 vs. 1.00** (p about 0.13). The big raw income gap ($3.2K vs. $5.2K) is mostly because leavers are in junior levels, not because they're paid less than their peers.
+> - **H3 (stock options): strong, but tangled with marital status.** All **269 single employees have no options**. Among non-singles it still holds: **25.5% leave with no options (n=110) vs. 8.6% with options (n=491)**. So options matter beyond marital status, but singles' high attrition can't be cleanly attributed to either one.
+> - The trend test covers levels 0–2 only, because level 3 (21.8%, n=55) reverses the pattern.
+
+## E1: Compounding strain
+
+Does attrition climb with the *number* of strain factors? (Factors: frequent travel, overtime, WLB 2 or lower, commute 15+, single.)
+
+```{r e1}
+t_strain <- rate_tbl(df, strain_bin)
+t_strain
+plot_rate_tbl(t_strain, "strain_bin",
+              title = "Does attrition climb as strain factors stack up?",
+              subtitle = paste0("Strain factors = frequent travel, overtime, low work-life balance, ",
+                                "long commute, single. Bars = % who left. Dashed line = company average."),
+              xlab = "Number of strain factors (4+ combines the 16 people with 4 or 5)")
+
+# Each extra strain factor multiplies the odds by...
+tidy(glm(Attrition01 ~ strain_count, data = df, family = binomial), exponentiate = TRUE)
+```
+
+> **Key takeaway**
+>
+> - **Clear dose-response.** Attrition by factor count: **6%, 10%, 24%, 34%, 63%** for 0, 1, 2, 3, 4+. Each added factor multiplies the odds of leaving by about **2.2x**.
+> - The jump happens at **2 factors**: people with 2+ factors are 39% of staff but **69% of leavers**.
+> - The 4+ group is only 16 people, so the exact top-end number is soft. The shape is the finding.
+> - **This is the strongest "stacking" evidence in the document.** It supports the idea that people leave when load accumulates, not because of any one factor alone.
+
+## E2: Overtime x low pay
+
+```{r e2}
+t_ot_pay <- rate_tbl(df, OverTime, low_pay)
+t_ot_pay
+plot_rate_tbl(t_ot_pay, "OverTime", "low_pay",
+              title = "Does low pay make overtime worse?",
+              subtitle = "Low pay = paid under 85% of the median for the same role and level. Dashed line = company average.",
+              xlab = "Works overtime?", glab = "Pay vs. role peers")
+```
+
+> **Key takeaway**
+>
+> - **Overtime dominates.** Going from no overtime to overtime adds roughly **+20 points** whatever the pay (9% to 31% for fairly paid; 15% to 37% for low paid).
+> - **Low pay adds only about +6 points** in both groups (9% to 15% without overtime; 31% to 37% with).
+> - The two effects stack, but there's no dramatic "overworked and underpaid" blow-up. The worst group (37%) is only n=49.
+
+## E3: Underpaid for experience
+
+```{r e3}
+t_resid <- rate_tbl(df, pay_tier)
+t_resid
+plot_rate_tbl(t_resid, "pay_tier",
+              title = "Are people paid below what their experience predicts more likely to leave?",
+              subtitle = "Employees ranked in quarters by how their pay compares to what role, level and experience predict. Dashed line = company average.",
+              xlab = "Pay vs. experience-adjusted expectation")
+```
+
+> **Key takeaway**
+>
+> - **Weak, not a clean staircase.** Most underpaid **20%**, Q2 **18%**, Q3 **10%**, most overpaid **16%**.
+> - Bottom half leaves at about **19%** vs. **13%** for the top half. A modest nudge, not a driver.
+> - Combined with the H2 result, this suggests **pay fairness is a minor story here.** Level, overtime and equity explain more.
+
+## E4: Low raise despite high performance
+
+```{r e4}
+t_hike <- rate_tbl(df, PerformanceRating, hike_tier)
+t_hike
+plot_rate_tbl(t_hike, "PerformanceRating", "hike_tier",
+              title = "Do top performers with small raises leave more?",
+              subtitle = "Performance rating 3 = meets expectations, 4 = exceeds. Raise tier = above or below the median raise for that rating.",
+              xlab = "Performance rating", glab = "Raise size")
+```
+
+> **Key takeaway**
+>
+> - **Not supported.** Rating-4 performers with an *above*-median raise left more (**26%**, n=42) than those with a below-median raise (**13%**, n=90). That's the opposite of the hypothesis, and the group is small.
+> - Rating 3 shows almost no difference (17% vs. 15%).
+> - Only two rating values exist (3 and 4), so there is little to test. Treat the whole idea as **no evidence**.
+
+## E5: Tenure spikes
+
+```{r e5}
+t_tenure <- rate_tbl(df, tenure_bin)
+t_tenure
+plot_rate_tbl(t_tenure, "tenure_bin",
+              title = "When do people leave: early, or after they stall?",
+              subtitle = "Bars = % who left, grouped by years at the company. Dashed line = company average.",
+              xlab = "Years at company")
+```
+
+> **Key takeaway**
+>
+> - **One early spike, not two.** **34%** of people in their first year or so leave, falling to 25% (year 2), 14% (3–4) and then about **10%** from year 5 onward.
+> - **There is no second spike at 5–7 years.** The "stalled mid-career" idea isn't visible here.
+> - The first two years are **24% of staff but 46% of leavers**. Onboarding and early fit are where the loss is.
+
+## E6: New manager effect
+
+```{r e6, fig.height=8}
+t_mgr <- rate_tbl(df, mgr_bin)
+t_mgr
+p6a <- plot_rate_tbl(t_mgr, "mgr_bin",
+                     title = "Does a new manager trigger exits?",
+                     subtitle = "Bars = % who left, by years working for their current manager. Dashed line = company average.",
+                     xlab = "Years with current manager")
+
+# Does it matter beyond tenure? Compare new-manager effect within tenure bands
+t_mgr_ten <- rate_tbl(df, tenure_bin, mgr_lbl)
+p6b <- plot_rate_tbl(t_mgr_ten, "tenure_bin", "mgr_lbl",
+                     title = "...or is it just a new-hire effect?",
+                     subtitle = "Same question, but compared within the same years-at-company group. Tiny groups are noisy.",
+                     xlab = "Years at company", glab = "Manager tenure")
+p6a / p6b
+```
+
+> **Key takeaway**
+>
+> - **The top chart looks dramatic:** people with a brand-new manager (0 years) leave at **31%** vs. 11–14% for everyone else.
+> - **The bottom chart explains why it's mostly a new-hire effect.** Everyone in their first year or two has a new manager by definition, so the two ideas can't be separated there.
+> - Where you *can* compare (2+ years at company), the groups are 12–17 people each and the sign flips from band to band. **No independent manager-change effect can be claimed.**
+
+## E7: Stuck in role
+
+```{r e7}
+t_stuck <- rate_tbl(df, role_bin, promo_flag)
+t_stuck
+plot_rate_tbl(t_stuck, "role_bin", "promo_flag",
+              title = "Does being stuck (long time in role, no promotion) push people out?",
+              subtitle = "Bars = % who left, by years in current role, split by whether they were promoted in the last 3 years.",
+              xlab = "Years in current role", glab = "Time since last promotion")
+```
+
+> **Key takeaway**
+>
+> - **Attrition falls as people spend longer in a role** (28% at 0–1 years down to about 6–8% at 4–6). Long-serving people are the survivors.
+> - **The "stuck" effect shows up only at 7+ years in role:** **14%** leave with no recent promotion (n=168) vs. **6%** with one (n=126). That's about 2x.
+> - The other "3+ years since promotion" groups are small (4 to 25 people), so skip them.
+
+## E8: Role-specific drivers
+
+Does the overtime effect (and the pay effect) hold inside each role, or does it vanish or flip?
+
+```{r e8, fig.height=6}
+role_ot <- df %>%
+  group_by(JobRole) %>%
+  summarise(
+    n = n(),
+    rate_OT   = mean(Attrition01[OverTime == "Yes"]),
+    rate_noOT = mean(Attrition01[OverTime == "No"]),
+    p_value   = tryCatch(fisher.test(table(OverTime, Attrition))$p.value,
+                         error = function(e) NA_real_),
+    .groups = "drop"
+  ) %>%
+  mutate(gap = rate_OT - rate_noOT) %>%
+  arrange(desc(gap))
+role_ot
+
+# Same idea for pay
+role_pay <- df %>%
+  group_by(JobRole) %>%
+  summarise(n = n(),
+            rate_low_pay  = mean(Attrition01[pay_ratio < 0.85]),
+            rate_fair_pay = mean(Attrition01[pay_ratio >= 0.85]),
+            .groups = "drop") %>%
+  mutate(gap = rate_low_pay - rate_fair_pay) %>%
+  arrange(desc(gap))
+role_pay
+
+# Plot: overtime effect inside each role
+role_ot %>%
+  select(JobRole, rate_OT, rate_noOT) %>%
+  pivot_longer(c(rate_OT, rate_noOT), names_to = "overtime", values_to = "rate") %>%
+  mutate(overtime = ifelse(overtime == "rate_OT", "Works overtime", "No overtime")) %>%
+  ggplot(aes(fct_reorder(JobRole, rate, .fun = max), rate, fill = overtime)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = paste0(round(rate * 100), "%")),
+            position = position_dodge(width = 0.8), hjust = -0.1, size = 3) +
+  coord_flip() +
+  scale_fill_manual(values = c("Works overtime" = "#E45756", "No overtime" = "#4C78A8"), name = NULL) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Does the overtime effect hold inside every role?",
+       subtitle = "Each pair of bars = % who left in that role, with vs. without overtime. A big red-over-blue gap means overtime matters there.",
+       x = NULL, y = "% who left") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **The overtime effect holds in 7 of 9 roles**, so it isn't a company-wide average hiding something different underneath.
+> - **Biggest gaps:** Sales Representative (**78% vs. 29%**), Laboratory Technician (**45% vs. 12%**), Manager (30% vs. 2%), Research Scientist (35% vs. 8%).
+> - **It doesn't show up** in Healthcare Representatives (9% vs. 11%) or Research Directors (0% vs. 3%).
+> - **The pay effect is not broadly role-specific.** Low pay only clearly matters for Sales Representatives (73% vs. 38%), and that's just 11 low-paid people. Managers have no low-paid people at all.
+
+## E9: Satisfaction mismatch
+
+People who say they're satisfied but leave anyway. If outside pull drives them, they should look underpaid.
+
+```{r e9}
+satisfied <- df %>% filter(JobSatisfaction >= 3)
+satisfied %>%
+  group_by(Attrition) %>%
+  summarise(n = n(),
+            median_pay_ratio = median(pay_ratio),
+            median_income    = median(MonthlyIncome),
+            median_hike      = median(PercentSalaryHike),
+            median_pay_resid = median(pay_resid),
+            .groups = "drop")
+wilcox.test(pay_ratio ~ Attrition, data = satisfied)$p.value
+```
+
+> **Key takeaway**
+>
+> - Of 525 satisfied employees, 71 left anyway. They are **not** meaningfully underpaid versus peers (pay-ratio test p about 0.44).
+> - Their lower raw income ($3.5K vs. $5.1K) again reflects junior level, not unfair pay.
+> - **"Satisfied leavers are lured away by better pay" is not supported.** Whatever pulls them out, it isn't visible in this data.
+
+## E10: Job-hopper habit (controlling for age)
+
+```{r e10}
+t_hop <- rate_tbl(df, age_band, hopper)
+t_hop
+plot_rate_tbl(t_hop, "age_band", "hopper",
+              title = "Do serial job-hoppers leave again, even after accounting for age?",
+              subtitle = "Hopper = 4+ previous employers. Bars = % who left, compared within each age band.",
+              xlab = "Age band", glab = "Work history")
+```
+
+> **Key takeaway**
+>
+> - **Hoppers leave more in every age band** (under 30: 45% vs. 25%; 30s: 19% vs. 12%; 40s: 11% vs. 9%; 50+: 17% vs. 13%).
+> - The gap is **largest for under-30s**, but that hopper group is only 29 people.
+> - Notice that `NumCompaniesWorked` alone is *not* significant (p about 0.17). **Age hides the effect** (older people naturally have worked at more companies). Always compare hoppers within an age band.
+
+## E11: Training
+
+```{r e11}
+t_train <- rate_tbl(df, TrainingTimesLastYear)
+t_train
+plot_rate_tbl(t_train, "TrainingTimesLastYear",
+              title = "Does more training mean fewer exits?",
+              subtitle = "Bars = % who left, by number of training sessions last year. Dashed line = company average.",
+              xlab = "Training sessions last year")
+```
+
+> **Key takeaway**
+>
+> - **No reliable pattern.** Zero sessions looks high (27%, n=30) and five looks low (9%), but four sessions is 22% and the middle is scattered.
+> - The overall test is not significant (p about 0.12). Treat training as a **control, not a driver**.
+
+## Flight-risk archetype and interaction check
+
+```{r archetype, fig.height=5}
+rate_tbl(df, high_risk_demographic)
+rate_tbl(df, burnout_risk_flag)
+
+# Equity offset: does stock participation flatten the overtime effect?
+rate_tbl(df, OverTime, StockOptionLevel > 0)
+
+# One chart for all the "high-risk segments"
+seg_stats <- function(d, label) d %>% summarise(segment = label, n = n(), rate = mean(Attrition01))
+seg <- bind_rows(
+  seg_stats(df, "Everyone (company average)"),
+  seg_stats(filter(df, high_risk_demographic), "Single + Job Level 1 + under 30"),
+  seg_stats(filter(df, burnout_risk_flag), "Overtime + (low WLB or frequent travel)"),
+  seg_stats(filter(df, OverTime == "Yes", StockOptionLevel == 0), "Overtime, no stock options"),
+  seg_stats(filter(df, OverTime == "Yes", StockOptionLevel > 0), "Overtime, has stock options"),
+  seg_stats(filter(df, OverTime == "No",  StockOptionLevel == 0), "No overtime, no stock options"),
+  seg_stats(filter(df, OverTime == "No",  StockOptionLevel > 0), "No overtime, has stock options")
+)
+
+ggplot(seg, aes(fct_reorder(segment, rate), rate)) +
+  geom_col(fill = "#E45756") +
+  geom_hline(yintercept = base_rate, linetype = "dashed") +
+  geom_text(aes(label = paste0(round(rate * 100), "%  (n=", n, ")")), hjust = -0.05, size = 3.2) +
+  coord_flip() +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.3))) +
+  labs(title = "Which combinations of factors are the highest-risk groups?",
+       subtitle = "Each bar = % who left in that combined segment. Dashed line = company average.",
+       x = NULL, y = "% who left") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **The flight-risk archetype is real:** single, Job Level 1 and under 30 leave at **53%** (n=53), more than 3x the company average.
+> - **Overtime without equity is the worst large group: 49%** (n=116). With stock options, overtime workers drop to **17%** (n=136).
+> - **Equity cuts attrition about 3x at both overtime levels:** 49% to 17% with overtime, 16% to 5% without. That supports the "golden handcuffs" buffer.
+> - Overtime plus low WLB or heavy travel: **38%** (n=110).
+> - These segments overlap. Singles all have no stock options, so the equity effect partly reflects who gets options.
+
+## Combined model: do the interactions hold up together?
+
+```{r combined-model}
+fit <- glm(Attrition01 ~ OverTime * low_pay + OverTime * BusinessTravel +
+             pay_resid + mgr_new + stuck + hopper + YearsAtCompany + JobLevel,
+           data = df, family = binomial)
+
+tidy(fit, exponentiate = TRUE, conf.int = TRUE) %>%
+  filter(term != "(Intercept)") %>%
+  arrange(p.value)
+```
+
+> **How to read it:** `estimate` is an **odds ratio**. Above 1 raises the odds of leaving, below 1 lowers it. If the confidence interval (`conf.low` to `conf.high`) crosses 1, the effect isn't distinguishable from zero. Rows with a tiny `p.value` are the ones that survive after controlling for everything else.
+
+## Stratified 5-fold CV
+
+At ~16% attrition, sensitivity matters more than accuracy. Threshold is set at the base rate.
+
+```{r cv}
+set.seed(123)
+df$fold <- NA_integer_
+for (cls in c(0, 1)) {
+  idx <- which(df$Attrition01 == cls)
+  df$fold[idx] <- sample(rep(1:5, length.out = length(idx)))
+}
+
+cv <- bind_rows(lapply(1:5, function(k) {
+  train <- df %>% filter(fold != k)
+  test  <- df %>% filter(fold == k)
+  m <- glm(formula(fit), data = train, family = binomial)
+  pred <- as.integer(predict(m, test, type = "response") >= base_rate)
+  tibble(fold = k,
+         sensitivity = sum(pred == 1 & test$Attrition01 == 1) / sum(test$Attrition01 == 1),
+         specificity = sum(pred == 0 & test$Attrition01 == 0) / sum(test$Attrition01 == 0))
+}))
+cv
+colMeans(cv[, c("sensitivity", "specificity")])
+```
+
+> **How to read it:** *Sensitivity* = share of actual leavers the model catches. *Specificity* = share of actual stayers it correctly clears. Both need to reach **60% or more** on average across folds. If one is high and the other low, move the threshold. Large swings between folds mean the result is unstable (expected with only 140 leavers).
+
+# Replacement-Cost Hypotheses
+
+**Core idea:** the people who leave most are not the people who cost most. Junior roles lose more headcount, but a departure at level 4 or 5 costs several times a departure at level 1. Retention money should follow expected dollar loss, not attrition rate alone.
+
+- **HC1:** share of leavers vs. share of cost, by JobLevel.
+- **HC2:** total cost as a % of payroll under three scenarios, with a bootstrap range on Base.
+- **HC3:** Pareto view of which roles and departments drive most of the dollars.
+- **HC4:** retention list ranked by chance of leaving x cost to replace, vs. ranking by risk alone.
+- **HC5:** break-even spend per overtime employee if overtime-driven exits drop by 10, 25 or 50%.
+
+**Check this assumption first:** the cost multiples below are made up. The 50–400% range doesn't say how it splits by role, so entry levels sit near 50% and senior levels near 300–400%. Edit the `scen` table to match your team's numbers.
+
+**Caveats**
+
+- **Cost period:** the data is a snapshot, so totals are the cost of the leavers in this dataset, not an annual figure.
+- **Leaver count:** ~140 people, so role-level dollar totals are noisy. The bootstrap shows how noisy.
+- **Priority list:** HC4 probabilities are in-sample. Fine for ranking, not for quoting as accuracy.
+
+```{r cost-setup}
+# Keep ID for the priority list (the main df dropped it)
+dc <- raw %>%
+  select(-any_of(c("EmployeeNumber", "EmployeeCount", "Over18", "StandardHours"))) %>%
+  mutate(Attrition     = factor(Attrition, levels = c("No", "Yes")),
+         Attrition01   = as.integer(Attrition == "Yes"),
+         annual_salary = MonthlyIncome * 12)
+
+# ---- ASSUMPTIONS (edit): replacement cost as a multiple of annual salary ----
+scen <- tibble(
+  JobLevel = 1:5,
+  Low  = c(0.50, 0.50, 0.75, 1.00, 1.50),
+  Base = c(0.50, 0.75, 1.25, 2.00, 3.00),
+  High = c(1.00, 1.50, 2.50, 3.00, 4.00)
+) %>%
+  pivot_longer(-JobLevel, names_to = "scenario", values_to = "mult") %>%
+  mutate(scenario = factor(scenario, levels = c("Low", "Base", "High")))
+
+d <- dc %>%
+  inner_join(scen, by = "JobLevel") %>%
+  mutate(replace_cost = annual_salary * mult)   # what it WOULD cost if this person left
+
+base_d <- d %>% filter(scenario == "Base")
+```
+
+## HC1: Who leaves most vs. who costs most (Base)
+
+```{r hc1}
+by_level <- base_d %>%
+  group_by(JobLevel) %>%
+  summarise(n = n(),
+            leavers = sum(Attrition01),
+            rate = mean(Attrition01),
+            avg_cost_per_leaver = mean(replace_cost[Attrition01 == 1]),
+            total_cost = sum(replace_cost[Attrition01 == 1]),
+            .groups = "drop") %>%
+  mutate(share_of_leavers = leavers / sum(leavers),
+         share_of_cost    = total_cost / sum(total_cost))
+by_level
+
+by_level %>%
+  select(JobLevel, share_of_leavers, share_of_cost) %>%
+  pivot_longer(-JobLevel, names_to = "measure", values_to = "share") %>%
+  mutate(measure = factor(measure, levels = c("share_of_leavers", "share_of_cost"),
+                          labels = c("Share of leavers (headcount)", "Share of replacement cost ($)"))) %>%
+  ggplot(aes(factor(JobLevel), share, fill = measure)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = paste0(round(share * 100), "%")),
+            position = position_dodge(width = 0.8), vjust = -0.3, size = 3) +
+  scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.15))) +
+  scale_fill_manual(values = c("Share of leavers (headcount)" = "#4C78A8",
+                               "Share of replacement cost ($)" = "#E45756"), name = NULL) +
+  labs(x = "Job level (1 = entry, 5 = most senior)", y = "Share of total",
+       title = "Who leaves most vs. who costs the most to replace?",
+       subtitle = "For each job level: blue = its share of all leavers, red = its share of total replacement dollars (Base scenario).") +
+  theme_minimal() +
+  theme(legend.position = "top", plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **Headcount and dollars point in opposite directions.** Level 1 is **61% of leavers but only 15% of cost**. Level 5 is **3% of leavers (4 people) but 31% of cost**.
+> - **Levels 3–5 together are 17% of leavers but 68% of the dollars.**
+> - **This holds under all three cost scenarios:** level 1 is 17–24% of cost and levels 3–5 are 58–63% of cost, from Low through High. It is not an artifact of the made-up multiples.
+> - **Caution:** the level 5 bar rests on just 4 leavers, so its exact share is fragile. The overall pattern (senior exits cost far more per person) is not.
+
+## HC2: Total cost under each scenario
+
+```{r hc2}
+payroll <- sum(dc$annual_salary)
+d %>%
+  group_by(scenario) %>%
+  summarise(leavers = sum(Attrition01),
+            total_cost = sum(replace_cost[Attrition01 == 1]),
+            avg_cost_per_leaver = mean(replace_cost[Attrition01 == 1]),
+            pct_of_payroll = total_cost / payroll,
+            .groups = "drop")
+
+# Sampling uncertainty on the Base total (bootstrap)
+set.seed(123)
+boot <- replicate(1000, {
+  s <- base_d[sample(nrow(base_d), replace = TRUE), ]
+  sum(s$replace_cost[s$Attrition01 == 1])
+})
+quantile(boot, c(0.05, 0.5, 0.95))
+```
+
+> **Key takeaway**
+>
+> - Total cost of the 140 leavers is roughly **$5.6M (Low), $8.9M (Base) and $15.6M (High)**, which is **8%, 13% and 23% of the $66.7M payroll**.
+> - The Base-case 90% range from bootstrapping is about **$6.4M to $11.8M**. That range comes from sampling noise alone, before any doubt about the multiples.
+> - **Even the Low scenario costs more than 8% of payroll,** so attrition is a material cost under any assumption. The real uncertainty is the multiples, which is why they should be replaced with your own numbers.
+
+## HC3: Where the dollars go (Pareto)
+
+```{r hc3}
+cost_by <- function(var) {
+  base_d %>%
+    group_by(.data[[var]]) %>%
+    summarise(n = n(), leavers = sum(Attrition01),
+              rate = mean(Attrition01),
+              total_cost = sum(replace_cost[Attrition01 == 1]),
+              .groups = "drop") %>%
+    arrange(desc(total_cost)) %>%
+    mutate(cum_share = cumsum(total_cost) / sum(total_cost))
+}
+role_cost <- cost_by("JobRole")
+role_cost
+cost_by("Department")
+
+ggplot(role_cost, aes(fct_reorder(JobRole, total_cost), total_cost)) +
+  geom_col(fill = "#E45756") +
+  geom_text(aes(label = paste0(scales::dollar(total_cost, scale = 1e-6, suffix = "M", accuracy = 0.1),
+                               "  (", leavers, " leavers, ", round(rate * 100), "% rate)")),
+            hjust = -0.05, size = 3) +
+  coord_flip() +
+  scale_y_continuous(labels = scales::label_dollar(scale = 1e-6, suffix = "M"),
+                     expand = expansion(mult = c(0, 0.45))) +
+  labs(x = NULL, y = "Estimated replacement cost of leavers (Base)",
+       title = "Which roles account for the most replacement dollars?",
+       subtitle = "Bar length = total replacement cost of that role's leavers (Base scenario). Label also shows how many left and the attrition rate.") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - **Two roles drive 60% of the dollars:** Sales Executive (**$3.1M**, 35%) and Manager (**$2.3M**, 25%).
+> - **High churn is not high cost.** Sales Representatives have the worst attrition (45%) but account for only about **$0.35M (4%)** because their salaries are low.
+> - Managers cost a lot with very few exits: **4 leavers produce $2.3M**. The number is fragile, but it shows why even rare senior exits matter.
+> - By department, **Sales is 54% of the cost** and R&D 45%. HR is about 1%.
+
+## HC4: Retention priority = chance of leaving x cost to replace
+
+```{r hc4}
+fit_p <- glm(Attrition01 ~ OverTime + JobLevel + log(MonthlyIncome) + YearsAtCompany +
+               StockOptionLevel + MaritalStatus + BusinessTravel,
+             data = dc, family = binomial)
+
+base_d$p_leave <- predict(fit_p, base_d, type = "response")   # in-sample; fine for ranking
+base_d$expected_loss <- base_d$p_leave * base_d$replace_cost
+
+# Top 20 current employees by expected loss (leavers are already gone)
+base_d %>%
+  filter(Attrition01 == 0) %>%
+  arrange(desc(expected_loss)) %>%
+  select(any_of(c("ID", "JobRole", "JobLevel", "OverTime", "MonthlyIncome",
+                  "YearsAtCompany", "p_leave", "replace_cost", "expected_loss"))) %>%
+  slice_head(n = 20)
+
+# How different is this from ranking by risk alone?
+top_risk <- base_d %>% filter(Attrition01 == 0) %>% arrange(desc(p_leave)) %>% slice_head(n = 20)
+top_loss <- base_d %>% filter(Attrition01 == 0) %>% arrange(desc(expected_loss)) %>% slice_head(n = 20)
+length(intersect(top_risk$ID, top_loss$ID))   # overlap out of 20
+```
+
+> **Key takeaway**
+>
+> - **Ranking by risk and ranking by dollars give different lists.** In my replication the two top-20 lists share **none** of the same people.
+> - **Top 20 by risk:** all overtime workers, nearly all entry-level (average job level about 1.2), with about **58%** modeled chance of leaving each.
+> - **Top 20 by expected loss:** mostly senior (average level about 4.2), with a lower **23%** chance of leaving, but each exit costs far more.
+> - **Practical use:** the risk list tells you whom to watch. The expected-loss list tells you where retention dollars go furthest. Use both.
+
+## HC5: Retention break-even (overtime example)
+
+If we cut overtime-driven departures by X%, what can we spend per overtime employee and still break even?
+
+```{r hc5}
+ot <- d %>% filter(OverTime == "Yes")
+be <- expand_grid(scen_name = levels(d$scenario), reduction = c(0.10, 0.25, 0.50)) %>%
+  rowwise() %>%
+  mutate(
+    sub = list(ot %>% filter(as.character(scenario) == scen_name)),
+    ot_employees = nrow(sub),
+    ot_leavers   = sum(sub$Attrition01),
+    ot_leaver_cost = sum(sub$replace_cost[sub$Attrition01 == 1]),
+    avoided_cost = reduction * ot_leaver_cost,
+    breakeven_spend_per_ot_employee = avoided_cost / ot_employees
+  ) %>%
+  ungroup() %>%
+  select(-sub)
+be
+
+be %>%
+  mutate(scenario = factor(scen_name, levels = c("Low", "Base", "High")),
+         reduction_lbl = paste0(reduction * 100, "% fewer overtime exits")) %>%
+  ggplot(aes(reduction_lbl, breakeven_spend_per_ot_employee, fill = scenario)) +
+  geom_col(position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = scales::dollar(breakeven_spend_per_ot_employee, accuracy = 1)),
+            position = position_dodge(width = 0.8), vjust = -0.3, size = 3) +
+  scale_y_continuous(labels = scales::dollar, expand = expansion(mult = c(0, 0.15))) +
+  scale_fill_brewer(palette = "Blues", name = "Cost scenario") +
+  labs(x = NULL, y = "Break-even spend per overtime employee",
+       title = "How much can we spend per overtime employee and still break even?",
+       subtitle = "Each bar = the most you can spend on every overtime worker before the program costs more than the exits it prevents.") +
+  theme_minimal() +
+  theme(plot.subtitle = element_text(size = 8.5, color = "grey30"))
+```
+
+> **Key takeaway**
+>
+> - There are **252 overtime employees and 80 overtime leavers (57% of all leavers)**, with about **$4.5M** in Base replacement cost.
+> - **Base case:** cutting overtime exits by **25%** supports roughly **$4,500 per overtime employee**; 10% supports about $1,800; 50% about $9,000.
+> - **Range across scenarios:** about $1.2K to $3.2K per employee for a 10% cut, up to about $5.8K to $15.8K for a 50% cut.
+> - **Reading the chart:** if a fix (reduced hours, hiring backfill, overtime pay) costs less than the bar for the cut you think is realistic, it pays for itself.
+
+# Selecting the Final Top Three Drivers
+
+```
+[Univariate Pass] -> [Collinearity Filter] -> [Dual-Model Importance] -> [Sens/Spec Check]
+ (p-value + effect)   (VIF / pair corr)        (Logistic OR + RF)         (strat. CV >= 60% both)
+```
+
+1. **Univariate pass:** effect sizes (Cohen's d, Cramer's V, odds ratios) plus p-values (< 0.05). Rank by Information Value / Weight of Evidence.
+2. **Collinearity pruning:** check VIF. Prefer normalized ratios (`pay_ratio` or `JobLevel`) over raw `MonthlyIncome` + `JobLevel` + `TotalWorkingYears` together.
+3. **Dual-model importance:**
+   - Logistic regression: standardized odds ratios, adjusted for controls.
+   - Random forest: permutation importance and Gini reduction (cross-check only).
+   - Keep the 3 predictors in the top quartile of **both** and still significant after controlling for each other.
+4. **Benchmark:** fit logistic regression, random forest, Naive Bayes and KNN with threshold tuning. Target at least 60% sensitivity and 60% specificity under 5- or 10-fold stratified CV.
+
+**Where the evidence points so far (before the dual-model check):**
+
+- **`OverTime`** is the strongest and most consistent driver.
+- **`StockOptionLevel`** is a close second, with the caveat that it overlaps with `MaritalStatus` (all singles have no options).
+- **The third slot is open.** It is a contest between `JobLevel` / `JobRole` (level 1 and Sales Reps), `JobInvolvement`, and early tenure (`YearsAtCompany`). Let the logistic and random-forest rankings decide.
+- **Pay relative to peers (`pay_ratio`) did not hold up** (median 0.97 vs. 1.00, p about 0.13), so don't count on it as a top-three driver.
+
+```{r vif-and-lr}
+# install.packages(c("car", "randomForest"))  # uncomment if needed
+if (requireNamespace("car", quietly = TRUE)) {
+  vif_fit <- glm(Attrition01 ~ OverTime + pay_ratio + StockOptionLevel + JobInvolvement +
+                   MaritalStatus + JobLevel + YearsAtCompany + Age,
+                 data = df, family = binomial)
+  print(car::vif(vif_fit))
+  print(tidy(vif_fit, exponentiate = TRUE, conf.int = TRUE) %>%
+          filter(term != "(Intercept)") %>% arrange(p.value))
+}
+
+if (requireNamespace("randomForest", quietly = TRUE)) {
+  set.seed(123)
+  rf <- randomForest::randomForest(
+    Attrition ~ OverTime + pay_ratio + StockOptionLevel + JobInvolvement +
+      MaritalStatus + JobLevel + YearsAtCompany + Age + JobRole + BusinessTravel +
+      WorkLifeBalance + JobSatisfaction + DistanceFromHome + promo_gap + avg_tenure,
+    data = df, importance = TRUE, ntree = 500)
+  print(randomForest::importance(rf)[order(-randomForest::importance(rf)[, "MeanDecreaseAccuracy"]), ])
+}
+```
+
+> **How to read it:** VIF above about 5 means a variable largely duplicates others (drop or combine it). In the logistic table, a variable with a small `p.value` and a confidence interval that stays away from 1 is carrying independent signal. In the random-forest table, higher `MeanDecreaseAccuracy` means shuffling that variable hurts prediction more. Keep the variables that rank high in **both**.
+
+# Evidence Scorecardt
+
+A one-page summary of what the plots and tests say about each hypothesis.
+
+| Hypothesis | Verdict | Evidence |
+|---|---|---|
+| **H1** Overtime | **Strong** | 31.7% vs. 9.7%; odds about 4.3x; 29% of staff but 57% of leavers; holds in 7 of 9 roles |
+| **H2** Pay vs. role peers | **Weak** | Raw gap is level-driven; median pay ratio 0.97 vs. 1.00 (p about 0.13) |
+| **H3** Stock options | **Strong, confounded** | 25.9% (none) vs. 7.6% / 3.7% (levels 1 / 2); level 3 rebounds to 21.8%; all singles have none; holds among non-singles (25.5% vs. 8.6%) |
+| **H4** Job involvement | **Strong** | 47% / 19% / 13% / 9% across levels 1 to 4 (level 1 has n=47) |
+| **H5** Single employees | **Strong, confounded** | 26% vs. 14% vs. 6%; 31% of staff but 50% of leavers; overlaps with no-options |
+| **H6** Role hotspots | **Strong** | Sales Rep 45% (n=53); directors about 2% |
+| **H7** Early career | **Strong** | Under 30: 28%; first 2 years at company are 24% of staff but 46% of leavers |
+| **H8** Promotion stagnation | **Not supported alone** | Median years since promotion 1 vs. 1; no staircase. Only visible at 7+ years in role (14% vs. 6%) |
+| **H9** Job-hopping | **Supported once age is controlled** | Hoppers leave more in every age band; not significant overall |
+| **H10** Travel / WLB | **Modest** | Frequent travel 22% vs. 12-15%; only WLB level 1 stands out (35%, n=48) |
+| **H11** New manager | **Not independent** | Mostly the new-hire effect; within tenure bands the sign flips |
+| **H12** Commute | **Modest** | Jumps above about 10 (20% and 24% vs. 13-14%) |
+| **E1** Strain count | **Strong** | 6% / 10% / 24% / 34% / 63% for 0, 1, 2, 3, 4+ factors; odds about 2.2x per factor |
+| **E2** Overtime x low pay | **Weak** | Overtime adds about +20 points, low pay about +6 |
+| **E3** Underpaid for experience | **Weak** | Bottom half 19% vs. top half 13%, not monotone |
+| **E4** Low raise, high performer | **Not supported** | Opposite direction, n=42 |
+| **E5** Two tenure spikes | **One spike only** | 34% in year 0-1 falling to about 10% by year 5; no second peak |
+| **E8** Role-specific drivers | **Overtime consistent; pay not** | Overtime gap in 7 of 9 roles; low pay matters only for Sales Reps (n=11) |
+| **E9** Satisfied leavers | **Not supported** | Pay ratio p about 0.44 |
+| **E11** Training | **Not supported** | No pattern (p about 0.12) |
+| **I3** Flight-risk archetype | **Strong** | Single + Level 1 + under 30: 53% (n=53) |
+| **I4** Equity offset | **Supported** | Overtime workers: 49% without options vs. 17% with |
+| **Noise controls** | **Confirmed null** | Gender, Education, PerformanceRating, RelationshipSatisfaction, Daily / Hourly / Monthly Rate, PercentSalaryHike |

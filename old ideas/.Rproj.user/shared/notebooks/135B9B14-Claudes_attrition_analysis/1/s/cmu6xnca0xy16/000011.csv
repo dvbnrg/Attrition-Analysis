@@ -1,0 +1,5 @@
+"0","plot_rate_tbl(t_strain, ""strain_count"","
+"0","              title = ""Does attrition climb as strain factors stack up?"","
+"0","              subtitle = paste0(""Strain factors = frequent travel, overtime, low work-life balance, "","
+"0","                                ""long commute, single. Bars = % who left. Dashed line = company average.""),"
+"0","              xlab = ""Number of strain factors (0-5)"")"

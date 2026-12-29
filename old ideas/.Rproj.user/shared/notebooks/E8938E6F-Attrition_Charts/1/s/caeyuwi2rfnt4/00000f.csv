@@ -1,0 +1,5 @@
+"0","t_train <- rate_tbl(df, TrainingTimesLastYear)"
+"0","plot_rate_tbl(t_train, ""TrainingTimesLastYear"","
+"0","              title = ""Does more training mean fewer exits?"","
+"0","              subtitle = ""Bars = % who left, by number of training sessions last year. Dashed line = company average."","
+"0","              xlab = ""Training sessions last year"")"

@@ -1,0 +1,5 @@
+"0","wilcox.test(pay_ratio ~ Attrition, data = satisfied)$p.value"
+"1","[1]"
+"1"," 0.4374517"
+"1","
+"

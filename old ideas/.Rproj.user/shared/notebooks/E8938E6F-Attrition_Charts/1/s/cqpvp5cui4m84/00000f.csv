@@ -1,0 +1,4 @@
+"0","plot_rate_facets(df,"
+"0","                 c(""JobInvolvement"", ""JobSatisfaction"", ""EnvironmentSatisfaction"","
+"0","                   ""RelationshipSatisfaction"", ""WorkLifeBalance""),"
+"0","                 ""Do lower engagement and satisfaction scores predict leaving?"")"
